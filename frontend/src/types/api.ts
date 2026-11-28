@@ -191,6 +191,8 @@ export type QuizSummary = {
   subjectId: number | null;
   createdAt: string;
   updatedAt: string;
+  description: string | null;
+  questionCount: number;
 };
 
 export type QuizListResponse = {

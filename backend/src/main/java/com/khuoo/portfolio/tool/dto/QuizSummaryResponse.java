@@ -21,7 +21,13 @@ public record QuizSummaryResponse(
         OffsetDateTime createdAt,
 
         @Schema(description = "마지막 수정 시각")
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+
+        @Schema(description = "Quiz 설명", nullable = true, example = "네트워크 계층별 핵심 개념")
+        String description,
+
+        @Schema(description = "문항 수", example = "20")
+        int questionCount
 ) {
 
     private static final ZoneOffset KST = ZoneOffset.ofHours(9);
@@ -33,7 +39,9 @@ public record QuizSummaryResponse(
                 quiz.title(),
                 quiz.subjectId(),
                 kst(quiz.createdAt()),
-                kst(quiz.updatedAt())
+                kst(quiz.updatedAt()),
+                quiz.description(),
+                quiz.questionCount()
         );
     }
 

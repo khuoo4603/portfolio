@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, Copy, Eraser, FileJson, Folder, FolderOpen, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Save, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Eraser, FileJson, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
@@ -39,8 +39,11 @@ import styles from "./tools.module.css";
 
 type QuizConfirmation =
   | { kind: "replace-json" }
+  | { kind: "new-quiz" }
   | { kind: "restore"; quizId: number; title: string }
   | { kind: "delete"; quizId: number; title: string };
+
+type QuizView = "home" | "solver";
 
 type SaveStatus = "unsaved" | "saved" | "changes" | "saving" | "error";
 
@@ -252,10 +255,19 @@ function QuizTitle({ title }: { title: string }) {
   );
 }
 
+// 목록에 표시할 수정 날짜 한국어 변환
+function formatQuizDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : new Intl.DateTimeFormat("ko-KR", { month: "short", day: "numeric", timeZone: "Asia/Seoul" }).format(date);
+}
+
 function SavedQuizHistory({
   drawer,
   open = true,
   collapsed = false,
+  view,
   currentQuizId,
   quizzes,
   subjects,
@@ -263,11 +275,14 @@ function SavedQuizHistory({
   loading,
   loaded,
   actionQuizId,
+  detailLoading,
   subjectMenuId,
   quizMenuId,
   openMenuAnchorRef,
   openMenuPopoverRef,
   onClose,
+  onNewQuiz,
+  onSelectAll,
   onLoad,
   onDelete,
   onToggleSubject,
@@ -282,6 +297,7 @@ function SavedQuizHistory({
   drawer: boolean;
   open?: boolean;
   collapsed?: boolean;
+  view: QuizView;
   currentQuizId: number | null;
   quizzes: QuizSummary[];
   subjects: QuizSubject[];
@@ -289,11 +305,14 @@ function SavedQuizHistory({
   loading: boolean;
   loaded: boolean;
   actionQuizId: number | null;
+  detailLoading: boolean;
   subjectMenuId: number | null;
   quizMenuId: number | null;
   openMenuAnchorRef: RefObject<HTMLLIElement | null>;
   openMenuPopoverRef: RefObject<HTMLDivElement | null>;
   onClose: () => void;
+  onNewQuiz: () => void;
+  onSelectAll: () => void;
   onLoad: (quizId: number) => void;
   onDelete: (quizId: number) => void;
   onToggleSubject: (subjectId: number) => void;
@@ -306,6 +325,8 @@ function SavedQuizHistory({
   onCloseMenus: () => void;
 }) {
   const unassignedQuizzes = quizzes.filter((quiz) => quiz.subjectId === null);
+  const [unassignedLimit, setUnassignedLimit] = useState(5);
+  const [subjectLimits, setSubjectLimits] = useState<Record<number, number>>({});
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const activeSubject = subjectMenuId === null ? null : subjects.find((subject) => subject.id === subjectMenuId) ?? null;
   const activeQuiz = quizMenuId === null ? null : quizzes.find((quiz) => quiz.id === quizMenuId) ?? null;
@@ -330,7 +351,7 @@ function SavedQuizHistory({
         className={styles.savedQuizLoad}
         type="button"
         onClick={() => onLoad(quiz.id)}
-        disabled={actionQuizId !== null}
+        disabled={actionQuizId !== null && !detailLoading}
         aria-current={currentQuizId === quiz.id ? "page" : undefined}
       >
         <QuizTitle title={quiz.title} />
@@ -378,6 +399,23 @@ function SavedQuizHistory({
       tabIndex={-1}
     >
       <div className={styles.quizHistoryScroll} onScroll={onCloseMenus}>
+        <nav className={styles.quizNavigation} aria-label="Quiz">
+          <h2 className={`${styles.quizNavigationTitle} type-small`}>Quiz</h2>
+          <button className={styles.quizNavigationButton} type="button" onClick={onNewQuiz}>
+            <Plus aria-hidden="true" />
+            <span>새 퀴즈</span>
+          </button>
+          <button
+            className={`${styles.quizNavigationButton} ${view === "home" ? styles.quizNavigationButtonActive : ""}`}
+            type="button"
+            aria-current={view === "home" ? "page" : undefined}
+            onClick={onSelectAll}
+          >
+            <LayoutList aria-hidden="true" />
+            <span>전체 퀴즈</span>
+            <span className={styles.quizNavigationCount}>{quizzes.length}</span>
+          </button>
+        </nav>
         {loading ? <p className="type-body" aria-busy="true">목록을 불러오는 중입니다.</p> : null}
         <section className={styles.subjectSection} aria-labelledby="quiz-subjects-title">
         <div className={styles.subjectSectionHeader}>
@@ -397,6 +435,7 @@ function SavedQuizHistory({
           {subjects.map((subject) => {
             const subjectQuizzes = quizzes.filter((quiz) => quiz.subjectId === subject.id);
             const expanded = expandedSubjectIds.has(subject.id);
+            const visibleCount = subjectLimits[subject.id] ?? 5;
             return (
               <li className={styles.subjectItem} key={subject.id} ref={subjectMenuId === subject.id ? openMenuAnchorRef : undefined}>
                 <div className={`${styles.subjectRow} ${subjectMenuId === subject.id ? styles.subjectRowMenuOpen : ""}`}>
@@ -428,7 +467,16 @@ function SavedQuizHistory({
                 </div>
                 {expanded ? (
                   subjectQuizzes.length > 0 ? (
-                    <ol className={styles.subjectQuizList}>{subjectQuizzes.map((quiz) => renderQuiz(quiz, true))}</ol>
+                    <>
+                      <ol className={styles.subjectQuizList}>{subjectQuizzes.slice(0, visibleCount).map((quiz) => renderQuiz(quiz, true))}</ol>
+                      {subjectQuizzes.length > visibleCount ? (
+                        <button
+                          className={`${styles.savedQuizMoreButton} type-small`}
+                          type="button"
+                          onClick={() => setSubjectLimits((current) => ({ ...current, [subject.id]: visibleCount + 5 }))}
+                        >더 보기</button>
+                      ) : null}
+                    </>
                   ) : <p className={`${styles.subjectEmpty} type-small`}>저장된 퀴즈가 없습니다.</p>
                 ) : null}
               </li>
@@ -439,9 +487,14 @@ function SavedQuizHistory({
         <section className={styles.unassignedSection} aria-labelledby="saved-quizzes-title">
           <h3 className="type-small" id="saved-quizzes-title">저장된 퀴즈</h3>
           {unassignedQuizzes.length > 0 ? (
-            <ol className={styles.savedQuizList} aria-busy={actionQuizId !== null}>
-              {unassignedQuizzes.map((quiz) => renderQuiz(quiz))}
-            </ol>
+            <>
+              <ol className={styles.savedQuizList} aria-labelledby="saved-quizzes-title" aria-busy={actionQuizId !== null}>
+                {unassignedQuizzes.slice(0, unassignedLimit).map((quiz) => renderQuiz(quiz))}
+              </ol>
+              {unassignedQuizzes.length > unassignedLimit ? (
+                <button className={`${styles.savedQuizMoreButton} type-small`} type="button" onClick={() => setUnassignedLimit((count) => count + 5)}>더 보기</button>
+              ) : null}
+            </>
           ) : null}
           {!loading && loaded && quizzes.length === 0 ? (
             <div className={styles.savedQuizEmpty}>
@@ -486,6 +539,7 @@ function QuizScreenContent() {
   const [savedTitle, setSavedTitle] = useState("");
   const [dirty, setDirty] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("unsaved");
+  const [workspaceView, setWorkspaceView] = useState<QuizView>("home");
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [savedQuizzes, setSavedQuizzes] = useState<QuizSummary[]>([]);
@@ -495,7 +549,9 @@ function QuizScreenContent() {
   const [expandedSubjectIds, setExpandedSubjectIds] = useState<Set<number>>(() => new Set());
   const [savedLoading, setSavedLoading] = useState(false);
   const [savedListLoaded, setSavedListLoaded] = useState(false);
+  const [savedLoadError, setSavedLoadError] = useState("");
   const [actionQuizId, setActionQuizId] = useState<number | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [confirmation, setConfirmation] = useState<QuizConfirmation | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [subjectDialog, setSubjectDialog] = useState<SubjectDialog | null>(null);
@@ -512,21 +568,32 @@ function QuizScreenContent() {
   const [quizMenuId, setQuizMenuId] = useState<number | null>(null);
   const confirmInFlight = useRef(false);
   const sidebarRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const detailSelection = useRef<number | null>(null);
   const sidebarOwnerRef = useRef<number | null>(null);
   const currentUserId = useRef(user.id);
   const openMenuAnchorRef = useRef<HTMLLIElement | null>(null);
   const openMenuPopoverRef = useRef<HTMLDivElement | null>(null);
   const compactHistoryToggle = useRef<HTMLButtonElement | null>(null);
+  const jsonInputRef = useRef<HTMLTextAreaElement | null>(null);
   const restoreHistoryFocus = useRef(false);
   const isDesktop = useViewportMatch("(min-width: 1024px)", true);
   const preview = useMemo(() => exam ? buildAnswerText(exam, answers) : "", [answers, exam]);
   const sidebarMatchesUser = sidebarOwnerId === user.id;
+  const activeQuizRef = useRef({ id: savedQuizId, dirty });
+
+  useEffect(() => {
+    activeQuizRef.current = { id: savedQuizId, dirty };
+  }, [dirty, savedQuizId]);
 
   // Quiz 진입과 변경 직후 과목과 저장 Quiz 목록 병렬 갱신
   const loadSavedQuizzes = useCallback(async () => {
     const ownerId = user.id;
     const requestId = ++sidebarRequest.current;
     if (sidebarOwnerRef.current !== null && sidebarOwnerRef.current !== ownerId) {
+      setSavedQuizzes([]);
+      setSubjects([]);
+      setSavedListLoaded(false);
       setExpandedSubjectIds(new Set());
       setSubjectMenuId(null);
       setQuizMenuId(null);
@@ -535,11 +602,29 @@ function QuizScreenContent() {
     sidebarOwnerRef.current = null;
     setSidebarOwnerId(null);
     setSavedLoading(true);
+    setSavedLoadError("");
     try {
       const [quizResponse, subjectResponse] = await Promise.all([getQuizzes(), getQuizSubjects()]);
       if (requestId !== sidebarRequest.current || ownerId !== currentUserId.current) return;
       setSavedQuizzes(quizResponse.items);
       setSubjects(subjectResponse.items);
+      const activeQuiz = activeQuizRef.current;
+      if (activeQuiz.id !== null && !quizResponse.items.some((quiz) => quiz.id === activeQuiz.id)) {
+        setSavedQuizId(null);
+        if (activeQuiz.dirty) {
+          setSaveStatus("unsaved");
+        } else {
+          setJsonInput("");
+          setQuizJson(null);
+          setExam(null);
+          setAnswers({});
+          setSavedTitle("");
+          setSavedSubjectId(null);
+          setDirty(false);
+          setWorkspaceView("home");
+          setSaveStatus("unsaved");
+        }
+      }
       sidebarOwnerRef.current = ownerId;
       setSidebarOwnerId(ownerId);
       setSavedListLoaded(true);
@@ -548,6 +633,7 @@ function QuizScreenContent() {
       sidebarOwnerRef.current = ownerId;
       setSidebarOwnerId(ownerId);
       setSavedListLoaded(false);
+      setSavedLoadError(formatApiError(caught));
       notify({ type: "error", title: "저장 목록 불러오기 실패", message: formatApiError(caught) });
     } finally {
       if (requestId === sidebarRequest.current) setSavedLoading(false);
@@ -556,6 +642,25 @@ function QuizScreenContent() {
 
   // 계정 전환 시 이전 목록 요청 무효화
   useEffect(() => {
+    if (currentUserId.current !== user.id) {
+      detailRequest.current += 1;
+      detailSelection.current = null;
+      setJsonInput("");
+      setQuizJson(null);
+      setExam(null);
+      setAnswers({});
+      setSavedQuizId(null);
+      setSavedSubjectId(null);
+      setSavedTitle("");
+      setSavedQuizzes([]);
+      setSubjects([]);
+      setSavedListLoaded(false);
+      setSavedLoadError("");
+      setActionQuizId(null);
+      setDetailLoading(false);
+      setDirty(false);
+      setWorkspaceView("home");
+    }
     currentUserId.current = user.id;
     sidebarRequest.current += 1;
   }, [user.id]);
@@ -611,13 +716,32 @@ function QuizScreenContent() {
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setHistoryOpen(false);
     };
+    const keepFocusInDrawer = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const drawer = document.getElementById("quiz-history");
+      if (!drawer) return;
+      // Drawer 양 끝을 넘어가는 Tab 포커스 순환
+      const focusable = [...drawer.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")];
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (!first || !last) return;
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === drawer)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
 
     document.body.style.overflow = "hidden";
     document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("keydown", keepFocusInDrawer);
     document.getElementById("quiz-history")?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("keydown", keepFocusInDrawer);
       restoreHistoryFocus.current = true;
     };
   }, [historyOpen, isDesktop]);
@@ -661,6 +785,7 @@ function QuizScreenContent() {
       setSavedSubjectId(null);
       setSavedTitle(parsedExam.title?.trim() ?? "");
       setDirty(true);
+      setWorkspaceView("solver");
       setSaveStatus("unsaved");
       notify({ type: "success", title: "문제 불러오기 완료", message: "문제를 정상적으로 불러왔습니다." });
     } catch (caught) {
@@ -687,7 +812,34 @@ function QuizScreenContent() {
     setSavedSubjectId(null);
     setSavedTitle("");
     setDirty(false);
+    setWorkspaceView("home");
     setSaveStatus("unsaved");
+  };
+
+  // 새 Quiz 시작 전 미저장 입력 보호
+  const startNewQuiz = () => {
+    setHistoryOpen(false);
+    let hasUnparsedJson = Boolean(jsonInput.trim());
+    if (hasUnparsedJson && quizJson !== null) {
+      try {
+        hasUnparsedJson = JSON.stringify(JSON.parse(jsonInput)) !== JSON.stringify(quizJson);
+      } catch {
+        hasUnparsedJson = true;
+      }
+    }
+    if (dirty || hasUnparsedJson) {
+      setConfirmation({ kind: "new-quiz" });
+      return;
+    }
+    handleReset();
+    window.requestAnimationFrame(() => jsonInputRef.current?.focus());
+  };
+
+  // 전체 목록으로 이동하고 Tablet·Mobile Drawer 닫기
+  const showAllQuizzes = () => {
+    setWorkspaceView("home");
+    setHistoryOpen(false);
+    void loadSavedQuizzes();
   };
 
   // 저장 Dialog 표시 전 Quiz 입력 상태 검증
@@ -738,9 +890,14 @@ function QuizScreenContent() {
 
   // 저장 Quiz 상세의 기존 Parser·답안 구조 기반 안전 복원
   const restoreQuiz = async (quizId: number) => {
+    const requestId = ++detailRequest.current;
+    const requestOwnerId = user.id;
+    detailSelection.current = quizId;
     setActionQuizId(quizId);
+    setDetailLoading(true);
     try {
       const saved = await getQuiz(quizId);
+      if (requestId !== detailRequest.current || requestOwnerId !== currentUserId.current) return false;
       const raw = JSON.stringify(saved.quizJson, null, 2);
       if (!raw) {
         throw new Error("저장된 문제 JSON이 올바르지 않습니다.");
@@ -759,17 +916,23 @@ function QuizScreenContent() {
         setExpandedSubjectIds((current) => new Set(current).add(saved.subjectId!));
       }
       setDirty(false);
+      setWorkspaceView("solver");
       setSaveStatus("saved");
       notify({ type: "info", title: "불러오기 완료", message: `“${saved.title}”을 불러왔습니다.` });
       setHistoryOpen(false);
       return true;
     } catch (caught) {
+      if (requestId !== detailRequest.current || requestOwnerId !== currentUserId.current) return false;
       notify({ type: "error", title: "문제 불러오기 실패", message: caught instanceof SyntaxError || caught instanceof Error && !("status" in caught)
         ? caught.message
         : formatApiError(caught) });
       return false;
     } finally {
-      setActionQuizId(null);
+      if (requestId === detailRequest.current) {
+        detailSelection.current = null;
+        setActionQuizId(null);
+        setDetailLoading(false);
+      }
     }
   };
 
@@ -796,6 +959,7 @@ function QuizScreenContent() {
   };
 
   const requestRestore = (quizId: number) => {
+    if ((savedQuizId === quizId && workspaceView === "solver") || detailSelection.current === quizId) return;
     if (!dirty) {
       void restoreQuiz(quizId);
       return;
@@ -823,6 +987,12 @@ function QuizScreenContent() {
     if (confirmation.kind === "replace-json") {
       setConfirmation(null);
       loadJson();
+      return;
+    }
+    if (confirmation.kind === "new-quiz") {
+      setConfirmation(null);
+      handleReset();
+      window.requestAnimationFrame(() => jsonInputRef.current?.focus());
       return;
     }
 
@@ -976,6 +1146,7 @@ function QuizScreenContent() {
             <SavedQuizHistory
               drawer={false}
               collapsed={historyCollapsed}
+              view={workspaceView}
               currentQuizId={savedQuizId}
               quizzes={sidebarMatchesUser ? savedQuizzes : []}
               subjects={sidebarMatchesUser ? subjects : []}
@@ -983,11 +1154,14 @@ function QuizScreenContent() {
               loading={savedLoading && (sidebarOwnerId === null || sidebarMatchesUser)}
               loaded={savedListLoaded && sidebarMatchesUser}
               actionQuizId={actionQuizId}
+              detailLoading={detailLoading}
               subjectMenuId={subjectMenuId}
               quizMenuId={quizMenuId}
               openMenuAnchorRef={openMenuAnchorRef}
               openMenuPopoverRef={openMenuPopoverRef}
               onClose={() => setHistoryOpen(false)}
+              onNewQuiz={startNewQuiz}
+              onSelectAll={showAllQuizzes}
               onLoad={requestRestore}
               onDelete={requestDelete}
               onToggleSubject={toggleSubject}
@@ -1025,6 +1199,7 @@ function QuizScreenContent() {
               <SavedQuizHistory
                 drawer
                 open={historyOpen}
+                view={workspaceView}
                 currentQuizId={savedQuizId}
                 quizzes={sidebarMatchesUser ? savedQuizzes : []}
                 subjects={sidebarMatchesUser ? subjects : []}
@@ -1032,11 +1207,14 @@ function QuizScreenContent() {
                 loading={savedLoading && (sidebarOwnerId === null || sidebarMatchesUser)}
                 loaded={savedListLoaded && sidebarMatchesUser}
                 actionQuizId={actionQuizId}
+                detailLoading={detailLoading}
                 subjectMenuId={subjectMenuId}
                 quizMenuId={quizMenuId}
                 openMenuAnchorRef={openMenuAnchorRef}
                 openMenuPopoverRef={openMenuPopoverRef}
                 onClose={() => setHistoryOpen(false)}
+                onNewQuiz={startNewQuiz}
+                onSelectAll={showAllQuizzes}
                 onLoad={requestRestore}
                 onDelete={requestDelete}
                 onToggleSubject={toggleSubject}
@@ -1067,41 +1245,61 @@ function QuizScreenContent() {
             <div className={styles.quizContent}>
               <header className={`${styles.pageHeader} ${styles.quizPageHeader}`}>
                 <div className={styles.quizPageHeaderInner}>
-                  <h1 className="type-heading">Quiz</h1>
-                  {isDesktop ? (
+                  <h1 className="type-heading">{workspaceView === "home" ? "전체 퀴즈" : "Quiz"}</h1>
+                  <div className={styles.quizPageHeaderActions}>
                     <button
-                      aria-controls="quiz-history"
-                      aria-expanded={isDesktop ? !historyCollapsed : historyOpen}
-                      aria-label={isDesktop && !historyCollapsed ? "저장된 문제 사이드바 닫기" : "저장된 문제 사이드바 열기"}
-                      className={styles.historyHeaderToggle}
+                      className={styles.quizHomeRefreshButton}
                       type="button"
-                      onClick={() => {
-                        if (isDesktop) {
-                          setHistoryCollapsed((collapsed) => !collapsed);
-                        }
-                      }}
+                      aria-label="Quiz 목록 새로고침"
+                      disabled={savedLoading}
+                      onClick={() => void loadSavedQuizzes()}
                     >
-                      {isDesktop && !historyCollapsed ? <PanelLeftClose aria-hidden="true" /> : <PanelLeftOpen aria-hidden="true" />}
+                      <RefreshCw aria-hidden="true" />
                     </button>
-                  ) : null}
+                    {isDesktop ? (
+                      <button
+                        aria-controls="quiz-history"
+                        aria-expanded={!historyCollapsed}
+                        aria-label={!historyCollapsed ? "저장된 문제 사이드바 닫기" : "저장된 문제 사이드바 열기"}
+                        className={styles.historyHeaderToggle}
+                        type="button"
+                        onClick={() => setHistoryCollapsed((collapsed) => !collapsed)}
+                      >
+                        {historyCollapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               </header>
 
-              <section className={styles.quizInputSection} aria-labelledby="quiz-json-title">
+              {exam && workspaceView === "home" ? (
+                <div className={styles.quizDraftBanner}>
+                  <div>
+                    <strong className="type-body">{savedTitle || exam.title || "현재 Quiz"}</strong>
+                    <p className="type-small">
+                      {dirty ? "저장하지 않은 풀이 변경사항이 있습니다." : "현재 선택한 Quiz 풀이를 이어갈 수 있습니다."}
+                    </p>
+                  </div>
+                  <Button variant="secondary" type="button" onClick={() => setWorkspaceView("solver")}>계속 풀기</Button>
+                </div>
+              ) : null}
+
+              <section className={`${styles.quizInputSection} ${workspaceView === "home" ? styles.quizHomeComposer : ""}`} aria-labelledby="quiz-json-title">
                 <div className={styles.sectionHeading}>
                   <div>
                     <h2 className="type-title" id="quiz-json-title">JSON Input</h2>
-                    <p className="type-body">문제 JSON을 브라우저에서 직접 불러옵니다.</p>
+                    <p className="type-body">{workspaceView === "home" ? "Quiz JSON을 입력하거나 붙여넣으세요." : "문제 JSON을 브라우저에서 직접 불러옵니다."}</p>
                   </div>
                 </div>
                 <textarea
                   className={`${styles.textArea} type-body`}
                   aria-label="문제 JSON"
                   spellCheck={false}
+                  ref={jsonInputRef}
                   value={jsonInput}
                   onChange={(event) => setJsonInput(event.currentTarget.value)}
                 />
-                {exam ? (
+                {exam && workspaceView === "solver" ? (
                   <label className={styles.quizTitleField}>
                     <span className="type-small">저장 제목</span>
                     <input
@@ -1124,7 +1322,7 @@ function QuizScreenContent() {
                   <Button variant="secondary" type="button" onClick={handleReset}>
                     <Eraser aria-hidden="true" /> 전체 초기화
                   </Button>
-                  {exam ? (
+                  {exam && workspaceView === "solver" ? (
                     <>
                       <Button
                         type="button"
@@ -1138,7 +1336,55 @@ function QuizScreenContent() {
                 </div>
               </section>
 
-              {exam ? (
+              {workspaceView === "home" ? (
+                <section className={styles.quizHomeList} aria-label="저장된 퀴즈 목록" aria-busy={savedLoading}>
+                  <div className={styles.quizHomeListHeading}>
+                    <h2 className="type-title">저장된 퀴즈</h2>
+                    {savedListLoaded && !savedLoadError ? <span className="type-small">{savedQuizzes.length}개</span> : null}
+                  </div>
+                  {savedLoading ? <p className={`${styles.quizHomeMessage} type-body`} role="status">Quiz 목록을 불러오는 중입니다.</p> : null}
+                  {!savedLoading && savedLoadError ? (
+                    <div className={styles.quizHomeMessage} role="status" aria-live="polite">
+                      <p className="type-body">저장된 Quiz 목록을 불러오지 못했습니다.</p>
+                      <Button variant="secondary" type="button" onClick={() => void loadSavedQuizzes()}>다시 시도</Button>
+                    </div>
+                  ) : null}
+                  {!savedLoading && !savedLoadError && savedListLoaded && savedQuizzes.length === 0 ? (
+                    <p className={`${styles.quizHomeMessage} type-body`}>저장된 퀴즈가 없습니다.</p>
+                  ) : null}
+                  {!savedLoadError && savedQuizzes.length > 0 ? (
+                    <ol className={styles.quizHomeRows}>
+                      {savedQuizzes.map((quiz) => {
+                        const subjectName = subjects.find((subject) => subject.id === quiz.subjectId)?.name;
+                        const description = quiz.description?.trim();
+                        const updatedAt = formatQuizDate(quiz.updatedAt);
+                        return (
+                          <li className={styles.quizHomeRow} key={quiz.id}>
+                            <button
+                              className={styles.quizHomeRowButton}
+                              type="button"
+                              aria-label={`${quiz.title} 열기`}
+                              onClick={() => requestRestore(quiz.id)}
+                              disabled={actionQuizId !== null && !detailLoading}
+                            >
+                              <span className={styles.quizHomeRowTop}>
+                                <span className={styles.quizHomeRowTitle}>{quiz.title}</span>
+                                {updatedAt ? <time className="type-small" dateTime={quiz.updatedAt}>{updatedAt}</time> : null}
+                              </span>
+                              {description ? <span className={`${styles.quizHomeRowDescription} type-small`}>{description}</span> : null}
+                              <span className={`${styles.quizHomeRowMeta} type-small`}>
+                                {subjectName ? `${subjectName} · ` : ""}{quiz.questionCount ?? 0}문항
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {exam && workspaceView === "solver" ? (
                 <div className={styles.quizWorkspace}>
                   <div className={styles.questionColumn}>
                     <section className={styles.quizSummary} aria-labelledby="quiz-exam-title">
@@ -1297,14 +1543,16 @@ function QuizScreenContent() {
       </DialogFrame>
       <ConfirmDialog
         open={confirmation !== null}
-        title={confirmation?.kind === "delete" ? "저장된 문제 삭제" : "문제 교체"}
+        title={confirmation?.kind === "delete" ? "저장된 문제 삭제" : confirmation?.kind === "new-quiz" ? "새 퀴즈" : "문제 교체"}
         description={confirmation?.kind === "replace-json"
           ? "저장하지 않은 변경사항을 새 JSON으로 교체할까요?"
-          : confirmation?.kind === "restore"
-            ? "저장하지 않은 변경사항을 선택한 문제로 교체할까요?"
-            : "저장된 문제를 삭제할까요?"}
-        detail={confirmation && confirmation.kind !== "replace-json" ? confirmation.title : undefined}
-        confirmLabel={confirmation?.kind === "delete" ? "삭제" : "교체"}
+          : confirmation?.kind === "new-quiz"
+            ? "저장하지 않은 입력과 풀이를 지우고 새 퀴즈를 시작할까요?"
+            : confirmation?.kind === "restore"
+              ? "저장하지 않은 변경사항을 선택한 문제로 교체할까요?"
+              : "저장된 문제를 삭제할까요?"}
+        detail={confirmation && (confirmation.kind === "restore" || confirmation.kind === "delete") ? confirmation.title : undefined}
+        confirmLabel={confirmation?.kind === "delete" ? "삭제" : confirmation?.kind === "new-quiz" ? "새 퀴즈 시작" : "교체"}
         danger={confirmation?.kind === "delete"}
         busy={confirmBusy}
         onCancel={cancelConfirmation}

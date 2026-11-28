@@ -14,11 +14,12 @@ const mocks = vi.hoisted(() => ({
   deleteQuizSubject: vi.fn(),
   getQuizSubjects: vi.fn(),
   updateQuizSubject: vi.fn(),
+  userId: 7,
 }));
 
 vi.mock("./tools-shell", () => ({
   useToolsSession: () => ({
-    user: { id: 7, email: "user@example.test", name: "도구 사용자", role: "USER" },
+    user: { id: mocks.userId, email: "user@example.test", name: "도구 사용자", role: "USER" },
     hasTool: (toolKey: string) => toolKey === "QUIZ",
   }),
 }));
@@ -45,8 +46,8 @@ const examData = {
   ],
 };
 const examJson = JSON.stringify(examData);
-const summary = { id: 11, title: "저장된 자바", subjectId: null, createdAt: "2026-08-27T00:00:00Z", updatedAt: "2026-08-28T00:00:00Z" };
-const olderSummary = { id: 12, title: "이전 문제", subjectId: null, createdAt: "2026-08-25T00:00:00Z", updatedAt: "2026-08-26T00:00:00Z" };
+const summary = { id: 11, title: "저장된 자바", subjectId: null, createdAt: "2026-08-27T00:00:00Z", updatedAt: "2026-08-28T00:00:00Z", description: "네 유형 확인", questionCount: 4 };
+const olderSummary = { id: 12, title: "이전 문제", subjectId: null, createdAt: "2026-08-25T00:00:00Z", updatedAt: "2026-08-26T00:00:00Z", description: null, questionCount: 0 };
 const subject = { id: 3, name: "자료구조", createdAt: "2026-10-09T15:00:00+09:00", updatedAt: "2026-10-09T15:00:00+09:00" };
 const savedQuiz: SavedQuiz = {
   ...summary,
@@ -95,6 +96,7 @@ function setQuizViewport(viewport: "desktop" | "tablet" | "mobile") {
 
 describe("Quiz 저장 Workspace", () => {
   beforeEach(() => {
+    mocks.userId = 7;
     mocks.createQuiz.mockReset().mockResolvedValue({ ...savedQuiz, title: "자바 기초" });
     mocks.updateQuiz.mockReset().mockResolvedValue({ ...savedQuiz, title: "수정 제목" });
     mocks.deleteQuiz.mockReset().mockResolvedValue(undefined);
@@ -111,6 +113,158 @@ describe("Quiz 저장 Workspace", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("전체 Quiz 홈에서 서버 목록 메타데이터를 표시하고 선택한 상세로 전환한다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary, olderSummary] });
+    render(<QuizScreen />);
+
+    const quizList = await screen.findByRole("region", { name: "저장된 퀴즈 목록" });
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+    expect(within(quizList).getByRole("heading", { name: "저장된 퀴즈" })).toBeInTheDocument();
+    expect(within(quizList).getByText("네 유형 확인")).toBeInTheDocument();
+    expect(within(quizList).getByText("4문항")).toBeInTheDocument();
+    expect(within(quizList).getByRole("button", { name: "이전 문제 열기" })).toHaveTextContent("0문항");
+
+    fireEvent.click(within(quizList).getByRole("button", { name: "저장된 자바 열기" }));
+    await waitFor(() => expect(mocks.getQuiz).toHaveBeenCalledWith(summary.id));
+    expect(await screen.findByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "2. int" })).toBeInTheDocument();
+  });
+
+  it("전체 퀴즈는 서버 목록을 다시 조회하고 새 퀴즈 이동만으로 저장하지 않는다", async () => {
+    render(<QuizScreen />);
+    await screen.findByRole("region", { name: "저장된 퀴즈 목록" });
+
+    fireEvent.click(screen.getByRole("button", { name: /^전체 퀴즈/ }));
+    await waitFor(() => expect(mocks.getQuizzes).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "새 퀴즈" }));
+
+    expect(mocks.createQuiz).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("문제 JSON")).toHaveValue("");
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+  });
+
+  it("전체 홈으로 이동해도 현재 풀이를 보존하고 계속 풀기로 이어간다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] });
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "2. int" }));
+    fireEvent.click(within(history).getByRole("button", { name: /^전체 퀴즈/ }));
+
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "계속 풀기" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("저장 제목")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "계속 풀기" }));
+
+    expect(screen.getByLabelText("저장 제목")).toHaveValue("저장된 자바");
+    expect(screen.getByRole("radio", { name: "2. int" })).toBeChecked();
+  });
+
+  it("과목 없는 Sidebar 목록은 최근 다섯 개부터 보이고 더 보기로 확장한다", async () => {
+    const quizzes = Array.from({ length: 7 }, (_, index) => ({
+      ...summary,
+      id: 20 + index,
+      title: `Quiz ${index + 1}`,
+    }));
+    mocks.getQuizzes.mockResolvedValueOnce({ items: quizzes });
+    render(<QuizScreen />);
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    const list = within(history).getByRole("list", { name: "저장된 퀴즈" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    fireEvent.click(within(history).getByRole("button", { name: "더 보기" }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+  });
+
+  it("이미 선택한 저장 Quiz를 다시 눌러도 상세 재조회나 답안 초기화가 없다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] });
+    render(<QuizScreen />);
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+    await screen.findByRole("radio", { name: "2. int" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+
+    expect(mocks.getQuiz).toHaveBeenCalledOnce();
+    expect(screen.getByRole("radio", { name: "2. int" })).toBeChecked();
+  });
+
+  it("목록 새로고침은 남아 있는 Quiz의 풀이 상태를 보존한다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] });
+    render(<QuizScreen />);
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+    await screen.findByRole("radio", { name: "2. int" });
+    fireEvent.click(screen.getByRole("radio", { name: "2. int" }));
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] });
+    fireEvent.click(screen.getByRole("button", { name: "Quiz 목록 새로고침" }));
+
+    await waitFor(() => expect(screen.getByLabelText("저장 제목")).toHaveValue("저장된 자바"));
+    expect(screen.getByRole("radio", { name: "2. int" })).toBeChecked();
+    expect(within(history).getByRole("button", { name: "저장된 자바" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("새로고침에서 삭제된 선택 Quiz를 정리하고 전체 홈으로 돌아간다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] });
+    render(<QuizScreen />);
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+    await screen.findByRole("radio", { name: "2. int" });
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Quiz 목록 새로고침" }));
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument());
+    expect(screen.queryByRole("radio", { name: "2. int" })).not.toBeInTheDocument();
+  });
+
+  it("계정이 바뀌면 이전 Quiz 풀이와 목록을 지우고 새 계정 목록만 표시한다", async () => {
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary] }).mockResolvedValue({ items: [olderSummary] });
+    const { rerender } = render(<QuizScreen />);
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "저장된 자바" }));
+    await screen.findByRole("radio", { name: "2. int" });
+    mocks.userId = 8;
+    rerender(<QuizScreen />);
+
+    expect(await screen.findByRole("button", { name: "이전 문제 열기" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("저장 제목")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "2. int" })).not.toBeInTheDocument();
+    expect(within(history).queryByText("저장된 자바")).not.toBeInTheDocument();
+  });
+
+  it("빠르게 선택한 마지막 Quiz가 먼저 선택된 늦은 상세 응답을 이긴다", async () => {
+    const pending: Array<(quiz: SavedQuiz) => void> = [];
+    mocks.getQuizzes.mockResolvedValueOnce({ items: [summary, olderSummary] });
+    mocks.getQuiz.mockImplementation(() => new Promise<SavedQuiz>((resolve) => pending.push(resolve)));
+    render(<QuizScreen />);
+
+    const quizList = await screen.findByRole("region", { name: "저장된 퀴즈 목록" });
+    fireEvent.click(within(quizList).getByRole("button", { name: "저장된 자바 열기" }));
+    fireEvent.click(within(quizList).getByRole("button", { name: "이전 문제 열기" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    await act(async () => pending[1]({ ...savedQuiz, id: olderSummary.id, title: olderSummary.title }));
+    await waitFor(() => expect(screen.getByLabelText("저장 제목")).toHaveValue(olderSummary.title));
+    await act(async () => pending[0](savedQuiz));
+
+    expect(screen.getByLabelText("저장 제목")).toHaveValue(olderSummary.title);
+    expect(screen.getByRole("radio", { name: "2. int" })).toBeChecked();
+  });
+
+  it("저장 목록 오류는 다시 시도로 복구하고 실제 응답을 표시한다", async () => {
+    mocks.getQuizzes.mockRejectedValueOnce(new ApiError(503, {
+      code: "COMMON_SERVICE_UNAVAILABLE", message: "목록 조회 실패", traceId: "list-trace", fieldErrors: [],
+    }));
+    render(<QuizScreen />);
+
+    expect(await screen.findByText("저장된 Quiz 목록을 불러오지 못했습니다.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("button", { name: "저장된 자바 열기" })).toBeInTheDocument();
   });
 
   it("과목과 과목 없는 Quiz를 분리하고 과목을 펼쳐 소속 Quiz를 표시한다", async () => {
@@ -272,6 +426,25 @@ describe("Quiz 저장 Workspace", () => {
     const history = await screen.findByRole("complementary", { name: "저장된 문제" });
     fireEvent.click(within(history).getByRole("button", { name: "저장된 문제 닫기" }));
     expect(screen.getByRole("button", { name: "저장된 문제 사이드바 열기" })).toHaveFocus();
+  });
+
+  it("Mobile Drawer 키보드 포커스를 Drawer 안에 유지한다", async () => {
+    setQuizViewport("mobile");
+    render(<QuizScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "저장된 문제 사이드바 열기" }));
+
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    const focusable = [...history.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled)")];
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+
+    last?.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(last).toHaveFocus();
   });
 
   it("문제를 불러온 뒤에도 JSON 입력을 유지하고 JSON 토글을 노출하지 않는다", () => {
@@ -494,7 +667,7 @@ describe("Quiz 저장 Workspace", () => {
     render(<QuizScreen />);
     const dialog = await screen.findByRole("complementary", { name: "저장된 문제" });
     expect(await within(dialog).findByText("저장된 문제가 없습니다.")).toBeInTheDocument();
-    expect(within(dialog).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["과목", "저장된 퀴즈"]);
+    expect(within(dialog).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Quiz", "과목", "저장된 퀴즈"]);
   });
 
   it("저장 목록 오류에도 Desktop Sidebar Toggle은 동작", async () => {

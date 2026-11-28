@@ -8,6 +8,8 @@ public record QuizSummaryView(
         String title,
         Long subjectId,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        String description,
+        int questionCount
 ) {
 }

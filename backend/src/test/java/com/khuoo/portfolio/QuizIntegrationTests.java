@@ -127,6 +127,47 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 .andExpect(jsonPath("$.items[0].id").value(adminQuiz));
     }
 
+    // JSONB 원본 제외 상태의 설명·문항 수 투영과 Legacy 데이터 방어
+    @Test
+    void quizListProjectsLightweightMetadataAndHandlesLegacyJsonSafely() throws Exception {
+        String describedQuiz = """
+                {"title":"Metadata","description":"두 문항 설명","questions":[
+                  {"type":"short","question":"첫 문항"},
+                  {"type":"essay","question":"둘째 문항"}
+                ]}
+                """;
+        String missingDescription = """
+                {"title":"Legacy","questions":[{"type":"short","question":"한 문항"}]}
+                """;
+        String malformedLegacy = """
+                {"title":"Legacy","description":42,"questions":{"unknown":"shape"}}
+                """;
+        Long described = insertQuiz(
+                userPrincipal.id(), "Described", describedQuiz, null,
+                OffsetDateTime.of(2026, 8, 27, 2, 0, 0, 0, ZoneOffset.ofHours(9))
+        );
+        Long noDescription = insertQuiz(
+                userPrincipal.id(), "No description", missingDescription, null,
+                OffsetDateTime.of(2026, 8, 27, 3, 0, 0, 0, ZoneOffset.ofHours(9))
+        );
+        Long malformed = insertQuiz(
+                userPrincipal.id(), "Malformed legacy", malformedLegacy, null,
+                OffsetDateTime.of(2026, 8, 27, 4, 0, 0, 0, ZoneOffset.ofHours(9))
+        );
+
+        mockMvc.perform(get(QUIZZES_PATH).with(user()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].id", contains(malformed.intValue(), noDescription.intValue(), described.intValue())))
+                .andExpect(jsonPath("$.items[0].description").value((Object) null))
+                .andExpect(jsonPath("$.items[0].questionCount").value(0))
+                .andExpect(jsonPath("$.items[1].description").value((Object) null))
+                .andExpect(jsonPath("$.items[1].questionCount").value(1))
+                .andExpect(jsonPath("$.items[2].description").value("두 문항 설명"))
+                .andExpect(jsonPath("$.items[2].questionCount").value(2))
+                .andExpect(jsonPath("$.items[2].quizJson").doesNotExist())
+                .andExpect(jsonPath("$.items[2].responseJson").doesNotExist());
+    }
+
     // Quiz 상세의 본인 200과 미존재·타 계정 동일 404 검증
     @Test
     void quizDetailUsesOwnerScopedNotFoundForOtherAccounts() throws Exception {
