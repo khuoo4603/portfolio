@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, ApiNetworkError } from "@/lib/api/client";
 import type { SavedQuiz } from "@/types/api";
 import QuizScreen from "./quiz-screen";
 
@@ -130,6 +130,148 @@ describe("Quiz 저장 Workspace", () => {
     await waitFor(() => expect(mocks.getQuiz).toHaveBeenCalledWith(summary.id));
     expect(await screen.findByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "2. int" })).toBeInTheDocument();
+  });
+
+  it("직접 입력은 파싱된 객체만 기존 API로 등록하고 현재 홈을 유지한다", async () => {
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: examJson } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledWith({
+      title: "자바 기초",
+      quizJson: examData,
+      responseJson: {},
+      subjectId: null,
+    }));
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "2. int" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("문제 JSON")).toHaveValue(""));
+    expect(screen.getByText("퀴즈 등록 완료")).toBeInTheDocument();
+  });
+
+  it("직접 입력 등록은 요청 중 작성한 새 Draft를 성공 응답 뒤에도 보존한다", async () => {
+    let resolveCreate: ((quiz: SavedQuiz) => void) | undefined;
+    mocks.createQuiz.mockImplementation(() => new Promise<SavedQuiz>((resolve) => { resolveCreate = resolve; }));
+    render(<QuizScreen />);
+    const input = screen.getByLabelText("문제 JSON");
+    fireEvent.change(input, { target: { value: examJson } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+    fireEvent.change(input, { target: { value: '{"title":"다음 퀴즈","questions":[]}' } });
+
+    await act(async () => resolveCreate?.(savedQuiz));
+    expect(input).toHaveValue('{"title":"다음 퀴즈","questions":[]}');
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+  });
+
+  it("등록 응답에서 Quiz ID가 없으면 성공 처리하지 않고 저장 여부를 확인한다", async () => {
+    mocks.createQuiz.mockResolvedValueOnce({} as SavedQuiz);
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: examJson } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Quiz ID를 확인하지 못했습니다.");
+    expect(screen.getByRole("alert")).toHaveTextContent("서버 저장 여부를 확인할 수 없습니다.");
+    expect(screen.getByLabelText("문제 JSON")).toHaveValue(examJson);
+    expect(mocks.createQuiz).toHaveBeenCalledOnce();
+    expect(mocks.getQuizzes).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("퀴즈 등록 완료")).not.toBeInTheDocument();
+  });
+
+  it("직접 입력 오류는 저장 요청 없이 위치 안내와 Draft를 보존한다", async () => {
+    render(<QuizScreen />);
+    const input = screen.getByLabelText("문제 JSON");
+    const invalidJson = JSON.stringify({
+      title: "자바 기초", questions: [{ type: "single", question: "선택", choices: ["A", 2] }],
+    });
+    fireEvent.change(input, { target: { value: invalidJson } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("questions[0].choices");
+    expect(input).toHaveValue(invalidJson);
+    expect(mocks.createQuiz).not.toHaveBeenCalled();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  });
+
+  it("파일 혼합 배치는 유효한 JSON 파일만 순차 등록하고 성공 파일을 재전송하지 않는다", async () => {
+    const invalidFile = new File(['{"title":"오류","questions":[]}'], "broken.json", { type: "application/json" });
+    const validFile = new File([examJson], "java.json", { type: "application/json" });
+    const retryJson = JSON.stringify({ ...examData, title: "재시도 Quiz" });
+    const retryFile = new File([retryJson], "retry.json", { type: "application/json" });
+    const invalidUtf8 = new File([new Uint8Array([0xff, 0xfe, 0xfd])], "encoding.json", { type: "application/json" });
+    mocks.createQuiz
+      .mockResolvedValueOnce(savedQuiz)
+      .mockRejectedValueOnce(new ApiError(400, {
+        code: "COMMON_VALIDATION_ERROR", message: "요청값을 확인하세요.", traceId: "invalid-trace", fieldErrors: [],
+      }))
+      .mockResolvedValueOnce(savedQuiz);
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("JSON 파일 첨부"), { target: { files: [validFile, invalidFile, retryFile, invalidUtf8] } });
+
+    const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
+    await waitFor(() => expect(within(fileList).getByText("퀴즈 등록 완료")).toBeInTheDocument());
+    expect(within(fileList).getByText("broken.json — questions 배열이 필요합니다.")).toBeInTheDocument();
+    expect(within(fileList).getByText("retry.json — 요청값을 확인하세요. (추적 ID: invalid-trace)")).toBeInTheDocument();
+    expect(within(fileList).getByText("encoding.json — UTF-8 인코딩 파일만 등록할 수 있습니다.")).toBeInTheDocument();
+    expect(mocks.createQuiz).toHaveBeenCalledTimes(2);
+    expect(mocks.createQuiz).toHaveBeenCalledWith({
+      title: "자바 기초", quizJson: examData, responseJson: {}, subjectId: null,
+    });
+    expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+    fireEvent.click(within(fileList).getByRole("button", { name: "다시 시도 retry.json" }));
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledTimes(3));
+    expect(mocks.createQuiz.mock.calls[1][0]).toEqual({
+      title: "재시도 Quiz", quizJson: JSON.parse(retryJson), responseJson: {}, subjectId: null,
+    });
+    expect(mocks.createQuiz.mock.calls[0][0]).not.toHaveProperty("file");
+    expect(mocks.createQuiz.mock.calls[0][0]).not.toHaveProperty("fileName");
+  });
+
+  it("Drop으로 받은 UTF-8 BOM 파일을 기본 열기 없이 등록한다", async () => {
+    const bomFile = new File([new Uint8Array([0xef, 0xbb, 0xbf]), examJson], "bom.json", { type: "application/json" });
+    render(<QuizScreen />);
+    const dropZone = screen.getByRole("region", { name: "JSON 파일 등록" });
+
+    expect(fireEvent.dragOver(dropZone, { dataTransfer: { files: [bomFile] } })).toBe(false);
+    fireEvent.drop(dropZone, { dataTransfer: { files: [bomFile] } });
+
+    const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
+    await waitFor(() => expect(within(fileList).getByText("퀴즈 등록 완료")).toBeInTheDocument());
+    expect(mocks.createQuiz).toHaveBeenCalledOnce();
+    expect(mocks.createQuiz.mock.calls[0][0].quizJson).toEqual(examData);
+  });
+
+  it("같은 파일을 다시 선택하면 별도 Quiz로 명시 등록한다", async () => {
+    const file = new File([examJson], "java.json", { type: "application/json" });
+    render(<QuizScreen />);
+    const input = screen.getByLabelText("JSON 파일 첨부") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+    const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
+    await waitFor(() => expect(within(fileList).getAllByText("퀴즈 등록 완료")).toHaveLength(1));
+    expect(input.value).toBe("");
+
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledTimes(2));
+    expect(within(fileList).getAllByText("퀴즈 등록 완료")).toHaveLength(2);
+    expect(within(fileList).getAllByText("java.json")).toHaveLength(2);
+  });
+
+  it("응답이 불명확한 파일은 자동 재시도하지 않고 목록 확인 뒤 명시 재시도한다", async () => {
+    mocks.createQuiz.mockRejectedValueOnce(new ApiNetworkError());
+    const file = new File([examJson], "java.json", { type: "application/json" });
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("JSON 파일 첨부"), { target: { files: [file] } });
+
+    const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
+    expect(await within(fileList).findByText("등록 여부 확인 필요")).toBeInTheDocument();
+    expect(mocks.createQuiz).toHaveBeenCalledOnce();
+    expect(mocks.getQuizzes).toHaveBeenCalledTimes(2);
+    expect(within(fileList).getByText(/중복 생성 가능/)).toBeInTheDocument();
+    fireEvent.click(within(fileList).getByRole("button", { name: "다시 등록 java.json" }));
+
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledTimes(2));
+    expect(await within(fileList).findByText("퀴즈 등록 완료")).toBeInTheDocument();
   });
 
   it("전체 퀴즈는 서버 목록을 다시 조회하고 새 퀴즈 이동만으로 저장하지 않는다", async () => {

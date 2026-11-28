@@ -22,6 +22,11 @@ export type QuizExam = {
   questions: QuizQuestion[];
 };
 
+export type QuizRegistration = {
+  title: string;
+  quizJson: QuizExam;
+};
+
 export type QuizAnswers = Record<number, string | string[]>;
 
 export type NormalizedCodeBlock = {
@@ -86,82 +91,148 @@ export function parseFencedCode(text: unknown): QuestionPart[] {
   return parts.length ? parts : [{ type: "text", content: source }];
 }
 
-// 기존 QuizPage JSON 구조와 오류 문구 검증
-export function parseExamJson(rawValue: string): QuizExam {
-  const raw = rawValue.trim();
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
 
-  if (!raw) {
-    throw new Error("JSON 내용을 먼저 입력하세요.");
+// JSON 문법 오류에서 확인 가능한 행·열 위치 추출
+function syntaxErrorMessage(raw: string, error: unknown) {
+  const message = error instanceof Error ? error.message : "JSON 형식을 확인할 수 없습니다.";
+  const position = message.match(/position\s+(\d+)/i);
+  if (!position) return "JSON 문법 오류: 따옴표, 쉼표, 괄호 짝을 확인하세요.";
+
+  const offset = Number(position[1]);
+  const before = raw.slice(0, offset);
+  const line = before.split("\n").length;
+  const column = offset - before.lastIndexOf("\n");
+  return `JSON 문법 오류 (${line}행, ${column}열): 입력 위치를 확인하세요.`;
+}
+
+// 기존 QuizPage JSON 구조와 상세 위치 검증
+function validateQuestion(value: unknown, index: number, ids: Set<string>): asserts value is QuizQuestion {
+  const number = index + 1;
+  const path = `questions[${index}]`;
+  if (!isRecord(value)) {
+    throw new Error(`${path}: ${number}번 문항 구조가 올바르지 않습니다.`);
   }
 
-  const data: unknown = JSON.parse(raw);
+  if (value.id !== undefined) {
+    const id = value.id;
+    if (
+      typeof id !== "string" && typeof id !== "number"
+      || typeof id === "string" && !id.trim()
+      || typeof id === "number" && !Number.isFinite(id)
+    ) {
+      throw new Error(`${path}.id: ${number}번 문항 ID는 비어 있지 않은 문자열 또는 숫자여야 합니다.`);
+    }
+    const normalizedId = String(id);
+    if (ids.has(normalizedId)) {
+      throw new Error(`${path}.id: ${number}번 문항 ID가 중복됩니다.`);
+    }
+    ids.add(normalizedId);
+  }
 
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
+  if (typeof value.type !== "string" || typeof value.question !== "string" || !value.question) {
+    throw new Error(`${path}.type: ${number}번 문항에 type 또는 question이 없습니다.`);
+  }
+  if (!["single", "multiple", "short", "essay"].includes(value.type)) {
+    throw new Error(`${path}.type: ${number}번 문항 type은 single, multiple, short, essay만 지원합니다.`);
+  }
+
+  if (value.type === "single" || value.type === "multiple") {
+    if (!Array.isArray(value.choices) || value.choices.length === 0) {
+      throw new Error(`${path}.choices: ${number}번 객관식 문항에 choices가 없습니다.`);
+    }
+    if (value.choices.some((choice) => typeof choice !== "string")) {
+      throw new Error(`${path}.choices: ${number}번 객관식 선지는 문자열 배열만 지원합니다.`);
+    }
+  } else if ("choices" in value) {
+    throw new Error(`${path}.choices: ${number}번 문항은 choices를 가질 수 없습니다.`);
+  }
+
+  if (value.codeBlocks !== undefined && value.codeBlocks !== null) {
+    if (!Array.isArray(value.codeBlocks)) {
+      throw new Error(`${path}.codeBlocks: ${number}번 문항의 codeBlocks 형식이 올바르지 않습니다.`);
+    }
+    const invalidCodeBlock = value.codeBlocks.some((block) =>
+      typeof block !== "string" && (!isRecord(block) || typeof block.code !== "string"));
+    if (invalidCodeBlock) {
+      throw new Error(`${path}.codeBlocks: ${number}번 문항의 codeBlocks 형식이 올바르지 않습니다.`);
+    }
+  }
+
+  if (value.rows !== undefined && (typeof value.rows !== "number" || !Number.isFinite(value.rows))) {
+    throw new Error(`${path}.rows: ${number}번 문항 rows는 숫자여야 합니다.`);
+  }
+  if (value.placeholder !== undefined && typeof value.placeholder !== "string") {
+    throw new Error(`${path}.placeholder: ${number}번 문항 placeholder는 문자열이어야 합니다.`);
+  }
+}
+
+// JSON.parse 결과를 기존 Quiz 계약으로 좁히고 문항별 오류 위치 검증
+function validateExam(value: unknown): asserts value is QuizExam {
+  if (!isRecord(value)) {
     throw new Error("JSON 최상위 구조가 올바르지 않습니다.");
   }
-
-  const exam = data as Record<string, unknown>;
-
-  if (!Array.isArray(exam.questions) || exam.questions.length === 0) {
+  if (value.title !== undefined && typeof value.title !== "string") {
+    throw new Error("title: Quiz 제목은 문자열이어야 합니다.");
+  }
+  if (value.description !== undefined && typeof value.description !== "string") {
+    throw new Error("description: Quiz 설명은 문자열이어야 합니다.");
+  }
+  if (!Array.isArray(value.questions) || value.questions.length === 0) {
     throw new Error("questions 배열이 필요합니다.");
   }
 
-  exam.questions.forEach((question, index) => {
-    const number = index + 1;
+  const ids = new Set<string>();
+  value.questions.forEach((question, index) => validateQuestion(question, index, ids));
+}
 
-    if (!question || typeof question !== "object" || Array.isArray(question)) {
-      throw new Error(`${number}번 문항 구조가 올바르지 않습니다.`);
-    }
+// 브라우저 JSON 파일의 UTF-8 디코딩과 잘못된 바이트 오류 분리
+export async function readQuizFile(file: File): Promise<string> {
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw new Error("파일을 읽지 못했습니다. 파일을 다시 선택하세요.");
+  }
 
-    const item = question as Record<string, unknown>;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error("UTF-8 인코딩 파일만 등록할 수 있습니다.");
+  }
+}
 
-    if (!item.type || !item.question) {
-      throw new Error(`${number}번 문항에 type 또는 question이 없습니다.`);
-    }
+// 직접 입력과 파일 등록이 공유하는 기존 Quiz JSON Parser
+export function parseExamJson(rawValue: string): QuizExam {
+  const raw = rawValue.replace(/^\uFEFF/, "");
+  if (!raw.trim()) {
+    throw new Error("JSON 내용을 먼저 입력하세요.");
+  }
 
-    if (!["single", "multiple", "short", "essay"].includes(String(item.type))) {
-      throw new Error(`${number}번 문항 type은 single, multiple, short, essay만 지원합니다.`);
-    }
+  let data: unknown;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    data = parsed;
+  } catch (error) {
+    throw new Error(syntaxErrorMessage(raw, error));
+  }
+  validateExam(data);
+  return data;
+}
 
-    if (
-      (item.type === "single" || item.type === "multiple")
-      && (!Array.isArray(item.choices) || item.choices.length === 0)
-    ) {
-      throw new Error(`${number}번 객관식 문항에 choices가 없습니다.`);
-    }
-
-    if (item.type === "single" || item.type === "multiple") {
-      const choices = item.choices as unknown[];
-      const invalidChoice = choices.some((choice) => typeof choice !== "string");
-
-      if (invalidChoice) {
-        throw new Error(`${number}번 객관식 선지는 문자열 배열만 지원합니다.`);
-      }
-    }
-
-    if ((item.type === "short" || item.type === "essay") && "choices" in item) {
-      throw new Error(`${number}번 문항은 choices를 가질 수 없습니다.`);
-    }
-
-    if (Array.isArray(item.codeBlocks)) {
-      const invalidCodeBlock = item.codeBlocks.some((block) => {
-        if (typeof block === "string") {
-          return false;
-        }
-
-        return !block
-          || typeof block !== "object"
-          || Array.isArray(block)
-          || typeof (block as Record<string, unknown>).code !== "string";
-      });
-
-      if (invalidCodeBlock) {
-        throw new Error(`${number}번 문항의 codeBlocks 형식이 올바르지 않습니다.`);
-      }
-    }
-  });
-
-  return exam as QuizExam;
+// 등록 가능한 제목을 검증하고 전송할 기존 파싱 객체 구성
+export function parseQuizRegistrationJson(rawValue: string): QuizRegistration {
+  const quizJson = parseExamJson(rawValue);
+  const title = quizJson.title?.trim() ?? "";
+  if (!title) {
+    throw new Error("title: JSON에 저장할 Quiz 제목을 입력하세요.");
+  }
+  if (title.length > 200) {
+    throw new Error("title: Quiz 제목은 200자 이하여야 합니다.");
+  }
+  return { title, quizJson };
 }
 
 // 기존 QuizPage 문항 유형 한글 Label

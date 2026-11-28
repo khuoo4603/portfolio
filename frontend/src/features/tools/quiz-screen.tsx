@@ -1,7 +1,7 @@
 "use client";
 
-import { ChevronDown, ChevronRight, Copy, Eraser, FileJson, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Copy, Eraser, FileJson, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
+import { type ChangeEvent, type DragEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
 import Button from "@/components/ui/button";
@@ -9,7 +9,7 @@ import DialogFrame from "@/components/ui/dialog-frame";
 import Select from "@/components/ui/select";
 import dropdownStyles from "@/components/ui/select.module.css";
 import { NotificationProvider, useNotification } from "@/components/ui/notification/notification-provider";
-import { formatApiError } from "@/lib/api/client";
+import { ApiError, ApiNetworkError, formatApiError } from "@/lib/api/client";
 import type { QuizSubject, QuizSummary } from "@/types/api";
 import {
   buildAnswerText,
@@ -17,6 +17,8 @@ import {
   normalizeCodeBlocks,
   parseExamJson,
   parseFencedCode,
+  parseQuizRegistrationJson,
+  readQuizFile,
   restoreQuizAnswers,
   type QuizAnswers,
   type QuizExam,
@@ -44,6 +46,17 @@ type QuizConfirmation =
   | { kind: "delete"; quizId: number; title: string };
 
 type QuizView = "home" | "solver";
+
+type FileRegistrationStatus = "pending" | "validating" | "registering" | "success" | "failed" | "unknown";
+
+type FileRegistrationItem = {
+  id: number;
+  name: string;
+  file: File | null;
+  status: FileRegistrationStatus;
+  message?: string;
+  quizId?: number;
+};
 
 type SaveStatus = "unsaved" | "saved" | "changes" | "saving" | "error";
 
@@ -532,6 +545,12 @@ function QuizScreenContent() {
   const { notify } = useNotification();
   const quizEnabled = hasTool("QUIZ");
   const [jsonInput, setJsonInput] = useState("");
+  const [registrationBusy, setRegistrationBusy] = useState(false);
+  const [fileBatchBusy, setFileBatchBusy] = useState(false);
+  const [registrationError, setRegistrationError] = useState("");
+  const [registrationSuccess, setRegistrationSuccess] = useState("");
+  const [fileItems, setFileItems] = useState<FileRegistrationItem[]>([]);
+  const [dropActive, setDropActive] = useState(false);
   const [quizJson, setQuizJson] = useState<unknown | null>(null);
   const [exam, setExam] = useState<QuizExam | null>(null);
   const [answers, setAnswers] = useState<QuizAnswers>({});
@@ -567,6 +586,9 @@ function QuizScreenContent() {
   const [subjectMenuId, setSubjectMenuId] = useState<number | null>(null);
   const [quizMenuId, setQuizMenuId] = useState<number | null>(null);
   const confirmInFlight = useRef(false);
+  const directRegistrationInFlight = useRef(false);
+  const fileBatchInFlight = useRef(false);
+  const fileItemSequence = useRef(0);
   const sidebarRequest = useRef(0);
   const detailRequest = useRef(0);
   const detailSelection = useRef<number | null>(null);
@@ -576,6 +598,7 @@ function QuizScreenContent() {
   const openMenuPopoverRef = useRef<HTMLDivElement | null>(null);
   const compactHistoryToggle = useRef<HTMLButtonElement | null>(null);
   const jsonInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const restoreHistoryFocus = useRef(false);
   const isDesktop = useViewportMatch("(min-width: 1024px)", true);
   const preview = useMemo(() => exam ? buildAnswerText(exam, answers) : "", [answers, exam]);
@@ -658,6 +681,9 @@ function QuizScreenContent() {
       setSavedLoadError("");
       setActionQuizId(null);
       setDetailLoading(false);
+      setFileItems([]);
+      setRegistrationError("");
+      setRegistrationSuccess("");
       setDirty(false);
       setWorkspaceView("home");
     }
@@ -814,6 +840,195 @@ function QuizScreenContent() {
     setDirty(false);
     setWorkspaceView("home");
     setSaveStatus("unsaved");
+  };
+
+  // 입력 Snapshot만 저장하고 진행 중 새 JSON은 유지
+  const handleRegisterDraft = async () => {
+    if (directRegistrationInFlight.current || fileBatchInFlight.current) return;
+    directRegistrationInFlight.current = true;
+    setRegistrationBusy(true);
+    setRegistrationError("");
+    setRegistrationSuccess("");
+    const snapshot = jsonInput;
+    let registration: ReturnType<typeof parseQuizRegistrationJson>;
+    try {
+      registration = parseQuizRegistrationJson(snapshot);
+    } catch (caught) {
+      setRegistrationError(caught instanceof Error ? caught.message : "Quiz JSON을 확인하세요.");
+      directRegistrationInFlight.current = false;
+      setRegistrationBusy(false);
+      return;
+    }
+
+    const ownerId = user.id;
+    try {
+      const saved = await createQuiz({ title: registration.title, quizJson: registration.quizJson, responseJson: {}, subjectId: null });
+      if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+        throw new Error("등록 응답에서 Quiz ID를 확인하지 못했습니다.");
+      }
+      if (ownerId !== currentUserId.current) return;
+      setRegistrationSuccess("퀴즈 등록 완료");
+      if (jsonInputRef.current?.value === snapshot) setJsonInput("");
+      void loadSavedQuizzes();
+    } catch (caught) {
+      if (ownerId !== currentUserId.current) return;
+      const message = caught instanceof ApiError || caught instanceof ApiNetworkError
+        ? formatApiError(caught)
+        : caught instanceof Error ? caught.message : "Quiz 등록에 실패했습니다.";
+      const uncertain = caught instanceof ApiNetworkError
+        || !(caught instanceof ApiError)
+        || caught.status >= 500;
+      setRegistrationError(uncertain
+        ? `${message} 서버 저장 여부를 확인할 수 없습니다. 목록을 확인한 뒤 다시 등록하세요. 재등록 시 중복 생성 가능성이 있습니다.`
+        : message);
+      if (uncertain) void loadSavedQuizzes();
+    } finally {
+      directRegistrationInFlight.current = false;
+      setRegistrationBusy(false);
+    }
+  };
+
+  // 선택 또는 Drop 파일의 순차 검증·단건 등록
+  const processFileItems = async (files: File[], retryItems?: FileRegistrationItem[]) => {
+    if (directRegistrationInFlight.current || fileBatchInFlight.current) {
+      setRegistrationError("현재 Quiz 등록이 진행 중입니다. 완료된 뒤 파일을 다시 첨부하세요.");
+      return;
+    }
+    const items = retryItems ?? files.map((file) => ({
+      id: ++fileItemSequence.current,
+      name: file.name,
+      file,
+      status: "pending" as const,
+    }));
+    if (items.length === 0) return;
+
+    fileBatchInFlight.current = true;
+    setFileBatchBusy(true);
+    setRegistrationError("");
+    setRegistrationSuccess("");
+    const ownerId = user.id;
+    const itemIds = new Set(items.map((item) => item.id));
+    if (retryItems) {
+      setFileItems((current) => current.map((item) => itemIds.has(item.id)
+        ? { ...item, status: "pending", message: undefined }
+        : item));
+    } else {
+      setFileItems((current) => [...current, ...items]);
+    }
+
+    let refreshList = false;
+    try {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        if (ownerId !== currentUserId.current) {
+          setFileItems((current) => current.map((candidate) => itemIds.has(candidate.id)
+            && candidate.status !== "success"
+            ? { ...candidate, status: "pending", message: "계정이 변경되어 등록을 멈췄습니다." }
+            : candidate));
+          break;
+        }
+
+        setFileItems((current) => current.map((candidate) => candidate.id === item.id
+          ? { ...candidate, status: "validating", message: undefined }
+          : candidate));
+        let requestSent = false;
+        try {
+          if (!item.file) throw new Error("다시 등록할 파일이 없습니다. 파일을 다시 선택하세요.");
+          if (!item.name.toLowerCase().endsWith(".json")) throw new Error(".json 파일만 등록할 수 있습니다.");
+          if (item.file.size === 0) throw new Error("빈 파일입니다. JSON 내용을 확인하세요.");
+          const source = await readQuizFile(item.file);
+          if (ownerId !== currentUserId.current) return;
+          const registration = parseQuizRegistrationJson(source);
+          setFileItems((current) => current.map((candidate) => candidate.id === item.id
+            ? { ...candidate, status: "registering" }
+            : candidate));
+          requestSent = true;
+          const saved = await createQuiz({
+            title: registration.title,
+            quizJson: registration.quizJson,
+            responseJson: {},
+            subjectId: null,
+          });
+          if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+            throw new Error("등록 응답에서 Quiz ID를 확인하지 못했습니다.");
+          }
+          refreshList = true;
+          if (ownerId !== currentUserId.current) return;
+          setFileItems((current) => current.map((candidate) => candidate.id === item.id
+            ? { ...candidate, file: null, quizId: saved.id, status: "success", message: undefined }
+            : candidate));
+        } catch (caught) {
+          if (ownerId !== currentUserId.current) return;
+          const message = caught instanceof ApiError || caught instanceof ApiNetworkError
+            ? formatApiError(caught)
+            : caught instanceof Error ? caught.message : "파일 등록에 실패했습니다.";
+          const uncertain = requestSent && (
+            caught instanceof ApiNetworkError
+            || !(caught instanceof ApiError)
+            || caught.status >= 500
+          );
+          const fatal = uncertain
+            || caught instanceof ApiError && [401, 403, 404].includes(caught.status);
+          const status = uncertain ? "unknown" : "failed";
+          setFileItems((current) => current.map((candidate) => candidate.id === item.id
+            ? { ...candidate, status, message: uncertain ? `${message} 서버 저장 여부를 확인할 수 없습니다.` : message }
+            : candidate));
+          if (uncertain) refreshList = true;
+          if (fatal) {
+            setFileItems((current) => current.map((candidate) => itemIds.has(candidate.id)
+              && candidate.id !== item.id
+              && candidate.status === "pending"
+              ? { ...candidate, message: "앞선 파일의 공통 오류로 대기 중입니다." }
+              : candidate));
+            break;
+          }
+        }
+      }
+      if (refreshList && ownerId === currentUserId.current) await loadSavedQuizzes();
+    } finally {
+      fileBatchInFlight.current = false;
+      setFileBatchBusy(false);
+    }
+  };
+
+  // 파일 선택 후 동일 파일 재선택이 가능하도록 input 상태 초기화
+  const handleFileSelection = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    void processFileItems(files);
+  };
+
+  // Browser 파일 열기 대신 현재 Quiz Composer에서 Drop 처리
+  const handleFileDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropActive(false);
+    void processFileItems(Array.from(event.dataTransfer.files));
+  };
+
+  // Drop 영역 기본 Browser 동작 차단
+  const handleFileDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!fileBatchInFlight.current && !directRegistrationInFlight.current) setDropActive(true);
+  };
+
+  // 현재 Drop 영역을 벗어난 경우에만 강조 해제
+  const handleFileDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget as Node)) return;
+    setDropActive(false);
+  };
+
+  // 완료·실패 첨부를 현재 브라우저 목록에서 제거
+  const removeFileItem = (itemId: number) => {
+    if (fileBatchInFlight.current) return;
+    setFileItems((current) => current.filter((item) => item.id !== itemId));
+  };
+
+  // Failed·미확인·중단 파일만 선택적으로 재처리
+  const retryFileItem = (itemId: number) => {
+    const item = fileItems.find((candidate) => candidate.id === itemId);
+    if (!item?.file) return;
+    void processFileItems([item.file], [item]);
   };
 
   // 새 Quiz 시작 전 미저장 입력 보호
@@ -1297,8 +1512,117 @@ function QuizScreenContent() {
                   spellCheck={false}
                   ref={jsonInputRef}
                   value={jsonInput}
-                  onChange={(event) => setJsonInput(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setJsonInput(event.currentTarget.value);
+                    setRegistrationError("");
+                    setRegistrationSuccess("");
+                  }}
                 />
+                {workspaceView === "home" ? (
+                  <div className={styles.quizRegistrationArea}>
+                    <div
+                      className={styles.quizFileDropZone}
+                      role="region"
+                      aria-label="JSON 파일 등록"
+                      data-drop-active={dropActive}
+                      onDragEnter={handleFileDragOver}
+                      onDragOver={handleFileDragOver}
+                      onDragLeave={handleFileDragLeave}
+                      onDrop={handleFileDrop}
+                    >
+                      <input
+                        className={styles.quizFileInput}
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        multiple
+                        tabIndex={-1}
+                        aria-label="JSON 파일 첨부"
+                        onChange={handleFileSelection}
+                      />
+                      <button
+                        className={styles.quizFileSelectButton}
+                        type="button"
+                        disabled={registrationBusy || fileBatchBusy}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Upload aria-hidden="true" /> JSON 파일 첨부
+                      </button>
+                      <span className={`${styles.quizFileDropHint} type-small`}>또는 여러 JSON 파일을 여기에 끌어 놓으세요.</span>
+                    </div>
+                    <div className={styles.quizRegistrationActions}>
+                      {registrationError ? <p className={`${styles.quizRegistrationError} type-small`} role="alert">{registrationError}</p> : null}
+                      {registrationSuccess ? <p className={`${styles.quizRegistrationSuccess} type-small`} role="status">{registrationSuccess}</p> : null}
+                      <Button
+                        type="button"
+                        disabled={registrationBusy || fileBatchBusy}
+                        onClick={() => void handleRegisterDraft()}
+                      >
+                        <Upload aria-hidden="true" /> {registrationBusy ? "등록 중" : "퀴즈 등록"}
+                      </Button>
+                    </div>
+                    {fileItems.length > 0 ? (
+                      <section className={styles.quizFileQueue} aria-label="파일 등록 결과">
+                        <div className={styles.quizFileQueueHeading}>
+                          <h3 className="type-small">첨부 파일</h3>
+                          <p className="type-small" aria-live="polite">
+                            {fileItems.filter((item) => item.status === "success").length}개 등록 완료 · {fileItems.filter((item) => item.status === "failed").length}개 실패 · {fileItems.filter((item) => item.status === "unknown").length}개 확인 필요
+                          </p>
+                        </div>
+                        <ol className={styles.quizFileItems} aria-label="파일 등록 상태">
+                          {fileItems.map((item) => {
+                            const statusLabel = {
+                              pending: "등록 대기",
+                              validating: "파일 확인 중",
+                              registering: "등록 중",
+                              success: "퀴즈 등록 완료",
+                              failed: "등록 실패",
+                              unknown: "등록 여부 확인 필요",
+                            }[item.status];
+                            const canRetry = item.file !== null
+                              && ["pending", "failed", "unknown"].includes(item.status)
+                              && (item.status !== "unknown" || savedListLoaded && !savedLoadError && !savedLoading);
+                            return (
+                              <li className={styles.quizFileItem} key={item.id}>
+                                <div className={styles.quizFileItemDetails}>
+                                  <div className={styles.quizFileItemHeading}>
+                                    <span className={`${styles.quizFileItemName} type-small`} title={item.name}>{item.name}</span>
+                                    <span className={`${styles.quizFileItemStatus} type-small`} role="status">{statusLabel}</span>
+                                  </div>
+                                  {item.message ? <p className={`${styles.quizFileItemMessage} type-small`}>{item.name} — {item.message}</p> : null}
+                                  {item.status === "unknown" ? (
+                                    <p className={`${styles.quizFileItemWarning} type-small`}>목록에서 저장 여부를 확인한 뒤 다시 등록을 선택하세요. 재등록 시 중복 생성 가능성이 있습니다.</p>
+                                  ) : null}
+                                </div>
+                                <div className={styles.quizFileItemActions}>
+                                  {canRetry ? (
+                                    <button
+                                      className={`${styles.quizFileRetry} type-small`}
+                                      type="button"
+                                      disabled={fileBatchBusy || registrationBusy}
+                                      onClick={() => retryFileItem(item.id)}
+                                    >
+                                      {item.status === "unknown" ? `다시 등록 ${item.name}` : `다시 시도 ${item.name}`}
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    className={styles.quizFileRemove}
+                                    type="button"
+                                    aria-label={`파일 항목 제거 ${item.name}`}
+                                    disabled={fileBatchBusy || registrationBusy}
+                                    onClick={() => removeFileItem(item.id)}
+                                  >
+                                    <X aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </section>
+                    ) : null}
+                  </div>
+                ) : null}
                 {exam && workspaceView === "solver" ? (
                   <label className={styles.quizTitleField}>
                     <span className="type-small">저장 제목</span>

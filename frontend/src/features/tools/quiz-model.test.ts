@@ -4,6 +4,7 @@ import {
   normalizeCodeBlocks,
   parseExamJson,
   parseFencedCode,
+  parseQuizRegistrationJson,
   restoreQuizAnswers,
   type QuizExam,
 } from "./quiz-model";
@@ -40,6 +41,58 @@ describe("기존 QuizPage 데이터 계약", () => {
       .toThrow("1번 문항은 choices를 가질 수 없습니다.");
     expect(() => parseExamJson('{"questions":[{"type":"unknown","question":"문제"}]}'))
       .toThrow("1번 문항 type은 single, multiple, short, essay만 지원합니다.");
+  });
+
+  it("등록 Parser는 JSON BOM과 기존 선택 개수·유형·Code Block 계약을 보존", () => {
+    const parsed = parseQuizRegistrationJson(`\uFEFF${JSON.stringify({
+      title: "  자료구조  ",
+      description: "자료구조 Quiz",
+      questions: [
+        { id: 1, type: "single", question: "단일", choices: ["A", "B", "C", "D", "E"] },
+        { id: "q-2", type: "multiple", question: "복수", choices: ["A", "B"] },
+        { id: 3, type: "short", question: "단답", codeBlocks: ["console.log(1)"] },
+        { id: 4, type: "essay", question: "서술", codeBlocks: [{ label: "Main.java", code: "class Main {}" }] },
+      ],
+    })}`);
+
+    expect(parsed.title).toBe("자료구조");
+    expect(parsed.quizJson.questions).toHaveLength(4);
+    expect(parsed.quizJson.questions[0].choices).toHaveLength(5);
+    expect(normalizeCodeBlocks(parsed.quizJson.questions[2])[0].code).toBe("console.log(1)");
+  });
+
+  it("등록 Parser는 제목·설명·ID·choices·codeBlocks 경로별 오류를 안내", () => {
+    expect(() => parseQuizRegistrationJson(JSON.stringify({ questions: [{ type: "short", question: "Q" }] })))
+      .toThrow("title");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({ title: " ", questions: [{ type: "short", question: "Q" }] })))
+      .toThrow("title");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({ title: "T".repeat(201), questions: [{ type: "short", question: "Q" }] })))
+      .toThrow("200");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({ title: "T", description: 10, questions: [{ type: "short", question: "Q" }] })))
+      .toThrow("description");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({
+      title: "T",
+      questions: [
+        { id: 1, type: "short", question: "Q" },
+        { id: "1", type: "essay", question: "Q2" },
+      ],
+    }))).toThrow("questions[1].id");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({
+      title: "T", questions: [{ id: {}, type: "short", question: "Q" }],
+    }))).toThrow("questions[0].id");
+    expect(() => parseQuizRegistrationJson(JSON.stringify({
+      title: "T", questions: [{ type: "short", question: "Q", codeBlocks: {} }],
+    }))).toThrow("questions[0].codeBlocks");
+    expect(() => parseQuizRegistrationJson("{\n  \"title\": }"))
+      .toThrow("JSON 문법 오류");
+    let errorMessage = "";
+    try {
+      parseQuizRegistrationJson('{"title":"private-content","questions":}');
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : "";
+    }
+    expect(errorMessage).toContain("JSON 문법 오류");
+    expect(errorMessage).not.toContain("private-content");
   });
 
   it("문항·코드·선지·답안을 기존 buildAnswerText 형식으로 직렬화", () => {

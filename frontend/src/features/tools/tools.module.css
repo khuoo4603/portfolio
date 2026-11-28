@@ -1645,6 +1645,222 @@
   margin-top: var(--space-12);
 }
 
+.quizRegistrationArea {
+  display: grid;
+  gap: var(--space-12);
+  margin-top: var(--space-12);
+}
+
+.quizFileDropZone {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-12);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-value-md);
+  background: var(--bg-input);
+  transition: border-color var(--motion-duration-160) var(--motion-easing-default), background var(--motion-duration-160) var(--motion-easing-default);
+}
+
+.quizFileDropZone[data-drop-active="true"] {
+  border-color: var(--border-accent);
+  background: var(--bg-elevated);
+}
+
+.quizFileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.quizFileSelectButton,
+.quizFileRetry {
+  display: inline-flex;
+  min-height: var(--space-32);
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: var(--radius-value-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.quizFileSelectButton:hover,
+.quizFileSelectButton:focus-visible,
+.quizFileRetry:hover,
+.quizFileRetry:focus-visible {
+  background: var(--bg-elevated);
+}
+
+.quizFileSelectButton:disabled,
+.quizFileRetry:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.quizFileSelectButton svg {
+  width: var(--space-16);
+  height: var(--space-16);
+}
+
+.quizFileDropHint {
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.quizRegistrationActions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.quizRegistrationActions > button {
+  flex: 0 0 auto;
+}
+
+.quizRegistrationActions > button svg {
+  width: var(--space-16);
+  height: var(--space-16);
+}
+
+.quizRegistrationError,
+.quizRegistrationSuccess {
+  min-width: 0;
+  margin: 0;
+}
+
+.quizRegistrationError,
+.quizFileItemMessage {
+  color: var(--status-error);
+}
+
+.quizRegistrationSuccess {
+  color: var(--status-success);
+}
+
+.quizFileQueue {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-8);
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--border-default);
+}
+
+.quizFileQueueHeading,
+.quizFileItemHeading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.quizFileQueueHeading h3,
+.quizFileQueueHeading p {
+  margin: 0;
+}
+
+.quizFileQueueHeading h3 {
+  color: var(--text-heading);
+  font-weight: 600;
+}
+
+.quizFileQueueHeading p,
+.quizFileItemStatus {
+  color: var(--text-secondary);
+}
+
+.quizFileItems {
+  display: grid;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.quizFileItem {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-8) 0;
+  border-top: 1px solid var(--border-default);
+}
+
+.quizFileItemDetails {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.quizFileItemName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quizFileItemMessage,
+.quizFileItemWarning {
+  margin: var(--space-4) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.quizFileItemWarning {
+  color: var(--text-secondary);
+}
+
+.quizFileItemActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.quizFileRetry {
+  color: var(--accent-primary);
+}
+
+.quizFileRemove {
+  display: grid;
+  width: var(--space-32);
+  height: var(--space-32);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-value-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  place-items: center;
+}
+
+.quizFileRemove:hover,
+.quizFileRemove:focus-visible {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.quizFileRemove:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.quizFileRemove svg {
+  width: var(--space-16);
+  height: var(--space-16);
+}
+
 .quizDraftBanner {
   display: flex;
   align-items: center;
@@ -2412,6 +2628,31 @@
 
   .quizMain {
     padding-inline: var(--space-20);
+  }
+
+  .quizFileDropZone {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .quizRegistrationActions {
+    align-items: stretch;
+    flex-direction: column-reverse;
+  }
+
+  .quizRegistrationActions > button {
+    width: 100%;
+  }
+
+  .quizFileQueueHeading,
+  .quizFileItemHeading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .quizFileItem {
+    align-items: flex-start;
   }
 
   .questionHeader {

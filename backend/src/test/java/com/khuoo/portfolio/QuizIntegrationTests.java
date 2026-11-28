@@ -321,7 +321,13 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 "{\"questions\":[{\"type\":\"single\",\"question\":\"Q\",\"choices\":[\"A\",1]}]}",
                 "{\"questions\":[{\"type\":\"short\",\"question\":\"Q\",\"choices\":[]}]}",
                 "{\"questions\":[{\"type\":\"essay\",\"question\":\"Q\",\"codeBlocks\":{}}]}",
-                "{\"questions\":[{\"type\":\"essay\",\"question\":\"Q\",\"codeBlocks\":[{\"code\":1}]}]}"
+                "{\"questions\":[{\"type\":\"essay\",\"question\":\"Q\",\"codeBlocks\":[{\"code\":1}]}]}",
+                "{\"description\":42,\"questions\":[{\"type\":\"short\",\"question\":\"Q\"}]}",
+                "{\"title\":42,\"questions\":[{\"type\":\"short\",\"question\":\"Q\"}]}",
+                "{\"title\":\" \",\"questions\":[{\"type\":\"short\",\"question\":\"Q\"}]}",
+                "{\"title\":\"" + "T".repeat(201) + "\",\"questions\":[{\"type\":\"short\",\"question\":\"Q\"}]}",
+                "{\"questions\":[{\"id\":{},\"type\":\"short\",\"question\":\"Q\"}]}",
+                "{\"questions\":[{\"id\":1,\"type\":\"short\",\"question\":\"Q\"},{\"id\":\"1\",\"type\":\"essay\",\"question\":\"Q2\"}]}"
         };
         for (String quizJson : invalidQuizJson) {
             createQuiz(createBody("Invalid", quizJson, null), user(), true)
@@ -331,6 +337,21 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 .andExpect(status().isBadRequest());
         createQuiz(createBody("T".repeat(201), VALID_QUIZ_JSON, null), user(), true)
                 .andExpect(status().isBadRequest());
+    }
+
+    // 동일 사용자 제목 중복 허용과 독립 Quiz ID 저장 검증
+    @Test
+    void quizCreateAllowsDuplicateTitlesWithDistinctIds() throws Exception {
+        Long firstId = responseId(createQuiz(
+                createBody("반복 제목", VALID_QUIZ_JSON, null), user(), true
+        ).andExpect(status().isCreated()).andReturn());
+        Long secondId = responseId(createQuiz(
+                createBody("반복 제목", VALID_QUIZ_JSON, null), user(), true
+        ).andExpect(status().isCreated()).andReturn());
+
+        assertThat(secondId).isNotEqualTo(firstId);
+        assertThat(quizCount(firstId)).isOne();
+        assertThat(quizCount(secondId)).isOne();
     }
 
     // 세션 소유 과목 CRUD와 이름 정규화, Quiz 보존 검증

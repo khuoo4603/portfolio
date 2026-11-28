@@ -5,6 +5,7 @@ import com.khuoo.portfolio.common.error.ErrorCode;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashSet;
 import java.util.Set;
 
 // Frontend QuizPage 계약과 동일한 Quiz JSON 구조 검증
@@ -19,19 +20,54 @@ public class QuizJsonValidator {
             throw invalid();
         }
 
+        validateMetadata(quizJson);
+
         JsonNode questions = quizJson.get("questions");
         if (questions == null || !questions.isArray() || questions.size() == 0) {
             throw invalid();
         }
 
+        Set<String> ids = new HashSet<>();
         for (JsonNode question : questions) {
-            validateQuestion(question);
+            validateQuestion(question, ids);
         }
     }
 
-    private void validateQuestion(JsonNode question) {
+    // 선택 Quiz 메타데이터의 기존 문자열 계약 검증
+    private void validateMetadata(JsonNode quizJson) {
+        JsonNode title = quizJson.get("title");
+        if (title != null
+                && (!title.isString()
+                || title.stringValue().isBlank()
+                || title.stringValue().length() > 200)) {
+            throw invalid();
+        }
+
+        JsonNode description = quizJson.get("description");
+        if (description != null && !description.isString()) {
+            throw invalid();
+        }
+    }
+
+    // 문항 ID·유형·선지·코드 구조 검증
+    private void validateQuestion(JsonNode question, Set<String> ids) {
         if (question == null || !question.isObject()) {
             throw invalid();
+        }
+
+        JsonNode id = question.get("id");
+        if (id != null) {
+            String normalizedId;
+            if (id.isString() && !id.stringValue().isBlank()) {
+                normalizedId = id.stringValue();
+            } else if (id.isNumber()) {
+                normalizedId = id.toString();
+            } else {
+                throw invalid();
+            }
+            if (!ids.add(normalizedId)) {
+                throw invalid();
+            }
         }
 
         JsonNode typeValue = question.get("type");
