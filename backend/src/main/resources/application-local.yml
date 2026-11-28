@@ -22,3 +22,8 @@ portfolio:
   swagger:
     enabled: true
     public-access: true
+
+mapinboot:
+  enabled: true
+  web:
+    enabled: true
