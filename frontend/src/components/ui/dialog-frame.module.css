@@ -30,6 +30,8 @@
 }
 
 .compactDialog { width: min(calc(var(--space-160) * 3), 100%); }
+.drawerBackdrop { place-items: end center; padding: 0; }
+.drawerDialog { width: min(480px, 100%); max-height: min(82dvh, calc(100dvh - var(--space-24))); border-radius: var(--radius-value-md) var(--radius-value-md) 0 0; border-bottom: 0; }
 .secureDialog { border-color: var(--border-accent); }
 .adminDialog .dialogHeader { align-items: center; padding: var(--space-24) var(--space-64) var(--space-8); border-bottom: 0; }
 .adminDialog .dialogHeader > div { width: 100%; text-align: center; }
@@ -65,8 +67,12 @@
   .adminDialog .dialogHeader { padding: var(--space-20) var(--space-52) var(--space-8); }
   .adminDialog .dialogBody { padding-top: var(--space-12); }
   .adminDialog .dialogFooter { padding: var(--space-12) var(--space-20) max(var(--space-16), env(safe-area-inset-bottom)); }
+  .drawerBackdrop { place-items: end center; padding: 0; }
+  .drawerDialog { width: min(480px, 100%); max-height: min(82dvh, calc(100dvh - var(--space-24))); border-radius: var(--radius-value-md) var(--radius-value-md) 0 0; border-bottom: 0; }
+  .drawerDialog .dialogBody { padding-bottom: max(var(--space-20), env(safe-area-inset-bottom)); }
   .compactBackdrop { place-items: center; padding: var(--space-20); }
   .compactBackdrop .compactDialog { width: min(calc(var(--space-160) * 3), 100%); max-height: calc(100dvh - var(--space-40)); border: 1px solid var(--border-accent); border-radius: var(--radius-value-md); }
+  .compactBackdrop.drawerBackdrop { place-items: end center; padding: 0; }
 }
 
 @media (max-width: 767px) {
@@ -75,6 +81,8 @@
   .dialogFooter { flex-wrap: wrap; }
   .compactBackdrop { padding: var(--space-16); }
   .compactBackdrop .compactDialog { max-height: calc(100dvh - var(--space-32)); }
+  .drawerBackdrop { place-items: end center; padding: 0; }
+  .drawerBackdrop .drawerDialog { width: 100%; max-height: min(88dvh, calc(100dvh - var(--space-24))); border: 1px solid var(--border-default); border-bottom: 0; border-radius: var(--radius-value-md) var(--radius-value-md) 0 0; }
 }
 
 @media (max-width: 389px) { .dialogFooter { display: grid; grid-template-columns: 1fr 1fr; } }

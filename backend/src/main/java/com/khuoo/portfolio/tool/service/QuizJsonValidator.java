@@ -33,6 +33,28 @@ public class QuizJsonValidator {
         }
     }
 
+    // 현재 Quiz에 속한 실제 ID 또는 ID 없는 문항의 위치 참조만 허용
+    public void validateExplanationRequests(JsonNode quizJson, JsonNode explanationRequests) {
+        JsonNode questions = quizJson == null ? null : quizJson.get("questions");
+        if (questions == null || !questions.isArray() || explanationRequests == null || !explanationRequests.isArray()) {
+            throw invalid();
+        }
+
+        Set<String> available = new HashSet<>();
+        for (int index = 0; index < questions.size(); index++) {
+            JsonNode id = questions.get(index).get("id");
+            available.add(id == null ? positionKey(index) : referenceKey(id));
+        }
+
+        Set<String> selected = new HashSet<>();
+        for (JsonNode reference : explanationRequests) {
+            String key = reference.isObject() ? positionReferenceKey(reference) : referenceKey(reference);
+            if (key == null || !available.contains(key) || !selected.add(key)) {
+                throw invalid();
+            }
+        }
+    }
+
     // 선택 Quiz 메타데이터의 기존 문자열 계약 검증
     private void validateMetadata(JsonNode quizJson) {
         JsonNode title = quizJson.get("title");
@@ -92,6 +114,32 @@ public class QuizJsonValidator {
         if (codeBlocks != null) {
             validateCodeBlocks(codeBlocks);
         }
+    }
+
+    private String positionReferenceKey(JsonNode reference) {
+        JsonNode position = reference.get("position");
+        if (reference.size() != 1 || position == null || !position.isIntegralNumber()
+                || !position.canConvertToInt() || position.intValue() < 0) {
+            return null;
+        }
+        return positionKey(position.intValue());
+    }
+
+    private String referenceKey(JsonNode reference) {
+        if (reference == null) {
+            return null;
+        }
+        if (reference.isString() && !reference.stringValue().isBlank()) {
+            return "string:" + reference.stringValue();
+        }
+        if (reference.isNumber()) {
+            return "number:" + reference.decimalValue().stripTrailingZeros().toPlainString();
+        }
+        return null;
+    }
+
+    private String positionKey(int index) {
+        return "position:" + index;
     }
 
     private void validateChoices(JsonNode choices) {

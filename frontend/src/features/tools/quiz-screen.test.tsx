@@ -53,6 +53,7 @@ const savedQuiz: SavedQuiz = {
   ...summary,
   quizJson: examData,
   responseJson: { 0: ["2"], 1: ["1", "3"], 2: "5", 3: "서술 복원" },
+  explanationRequests: [],
 };
 
 function loadJson(value = examJson) {
@@ -679,7 +680,7 @@ describe("Quiz 저장 Workspace", () => {
     expect(within(notification).getByRole("button", { name: "문제 불러오기 완료 알림 닫기" })).toBeInTheDocument();
   });
 
-  it("기존 네 유형·Code Block·Preview·Copy·Reset 동작을 유지", async () => {
+  it("기존 네 유형·Code Block·Copy·Reset 동작을 유지하면서 답안 요약을 실시간 갱신", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
@@ -688,16 +689,19 @@ describe("Quiz 저장 Workspace", () => {
 
     expect(screen.getByText("Main.java")).toBeInTheDocument();
     expect(screen.getByText("System.out.println(5);")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "풀이 진행률" })).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByText("미작성 4 · 설명 요청 0")).toBeInTheDocument();
     fillAllAnswers();
-    const preview = screen.getByLabelText("현재 답안 미리보기") as HTMLTextAreaElement;
-    expect(preview.closest("details")).toHaveAttribute("open");
-    expect(preview.value).toContain("답: 2");
-    expect(preview.value).toContain("답: 1, 3");
-    expect(preview.value).toContain("코드: Main.java\nSystem.out.println(5);");
-    expect(preview.value).toContain("답: 서술 답안");
+    expect(screen.getByRole("progressbar", { name: "풀이 진행률" })).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByRole("button", { name: "문항 1로 이동" })).toHaveTextContent("2");
+    expect(screen.getByRole("button", { name: "문항 2로 이동" })).toHaveTextContent("1, 3");
+    expect(screen.getByRole("button", { name: "문항 3로 이동" })).toHaveTextContent("5");
+    expect(screen.getByRole("button", { name: "문항 4로 이동" })).toHaveTextContent("서술 답안");
 
     fireEvent.click(screen.getByRole("button", { name: "문항 포함 답안 복사" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(preview.value));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("답: 2")));
+    expect(writeText.mock.calls[0][0]).toContain("코드: Main.java\nSystem.out.println(5);");
+    expect(writeText.mock.calls[0][0]).toContain("답: 서술 답안");
     fireEvent.click(screen.getByRole("button", { name: "GPT 문제 생성 지시문 복사" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("출력은 반드시 JSON만 하고")));
 
@@ -717,6 +721,7 @@ describe("Quiz 저장 Workspace", () => {
       title: "자바 기초",
       quizJson: examData,
       responseJson: { 0: ["2"], 1: ["1", "3"], 2: "5", 3: "서술 답안" },
+      explanationRequests: [],
       subjectId: null,
     }));
     expect(screen.getByText("저장 완료")).toBeInTheDocument();
@@ -725,6 +730,55 @@ describe("Quiz 저장 Workspace", () => {
     saveQuiz();
     await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledWith(11, expect.objectContaining({ title: "수정 제목" })));
     expect(screen.getAllByText("저장 완료")).not.toHaveLength(0);
+  });
+
+  it("설명 Flag는 답안과 독립 갱신되고 풀이 저장 요청에 포함", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    render(<QuizScreen />);
+    loadJson();
+    const firstQuestion = screen.getByRole("region", { name: "기본 타입은?" });
+    const firstFlag = within(firstQuestion).getByRole("button", { name: "자세한 설명 요청" });
+    fireEvent.click(firstFlag);
+
+    expect(screen.getByRole("button", { name: "설명 요청 해제" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("미작성 4 · 설명 요청 1")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "풀이 진행률" })).toHaveAttribute("aria-valuenow", "0");
+
+    fireEvent.click(screen.getByRole("button", { name: "문항 포함 답안 복사" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("답: - [자세한 설명 필요]")));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("정답 여부와 무관하게"));
+
+    saveQuiz();
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledWith(expect.objectContaining({ explanationRequests: [1] })));
+    expect(screen.queryByRole("button", { name: "문항 1로 이동" })).toHaveTextContent("Flag");
+
+    fireEvent.click(screen.getByRole("button", { name: "전체 초기화" }));
+    expect(screen.queryByRole("button", { name: "설명 요청 해제" })).not.toBeInTheDocument();
+  });
+
+  it("저장된 설명 Flag를 복원하고 Mobile Drawer에서 같은 실시간 답안을 보여줌", async () => {
+    mocks.getQuiz.mockResolvedValueOnce({ ...savedQuiz, explanationRequests: [1, 2] });
+    setQuizViewport("mobile");
+    render(<QuizScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "저장된 문제 사이드바 열기" }));
+    const sidebar = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(sidebar).getByText("저장된 자바").closest("button")!);
+    await waitFor(() => expect(screen.getByLabelText("단답형 답안")).toHaveValue("5"));
+
+    expect(within(screen.getByRole("region", { name: "기본 타입은?" })).getByRole("button", { name: "설명 요청 해제" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "답안 4/4" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "답안 4/4" }));
+
+    const drawer = await screen.findByRole("dialog", { name: "답안 미리보기" });
+    expect(within(drawer).getByText("미작성 0 · 설명 요청 2")).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "문항 1로 이동" })).toHaveTextContent("Flag");
+    fireEvent.click(within(drawer).getByRole("button", { name: "문항 3로 이동" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "답안 미리보기" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("region", { name: "출력값은?" })).toHaveFocus());
   });
 
   it("제목 없는 JSON에 가짜 제목을 만들지 않고 사용자 입력을 요구", () => {

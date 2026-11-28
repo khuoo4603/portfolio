@@ -76,6 +76,22 @@ public class ToolRepositoryImpl implements ToolRepository {
                 .findFirst();
     }
 
+    // Quiz 수정 중 원본·답안·Flag의 동시 변경 방지
+    @Override
+    public Optional<ToolQuiz> findOwnedQuizForUpdate(Long quizId, Long accountId) {
+        return entityManager.createQuery("""
+                        SELECT quiz
+                        FROM ToolQuiz quiz
+                        WHERE quiz.id = :quizId
+                          AND quiz.accountId = :accountId
+                        """, ToolQuiz.class)
+                .setParameter("quizId", quizId)
+                .setParameter("accountId", accountId)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getResultStream()
+                .findFirst();
+    }
+
     // 신규 Quiz 저장과 DB 생성시각 수신
     @Override
     @Transactional

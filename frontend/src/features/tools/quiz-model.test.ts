@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAnswerText,
+  getQuizAnswerPreview,
   normalizeCodeBlocks,
   parseExamJson,
   parseFencedCode,
   parseQuizRegistrationJson,
+  restoreExplanationRequests,
   restoreQuizAnswers,
   type QuizExam,
 } from "./quiz-model";
@@ -137,6 +139,69 @@ describe("기존 QuizPage 데이터 계약", () => {
       "답: 설명 답안",
       "",
     ].join("\n"));
+  });
+
+  it("실제 작성 답안과 미작성 수·진행률·Flag 수를 유형별로 계산", () => {
+    const exam: QuizExam = {
+      questions: [
+        { id: 1, type: "single", question: "단일", choices: ["A", "B"] },
+        { id: "multi", type: "multiple", question: "복수", choices: ["A", "B", "C"] },
+        { type: "short", question: "단답" },
+        { id: 4, type: "essay", question: "서술" },
+      ],
+    };
+    const preview = getQuizAnswerPreview(exam, {
+      0: ["2"],
+      1: ["0", "3", "3", "invalid"],
+      2: " \t ",
+      3: "긴 서술 답안",
+    }, [1, { position: 2 }, "unknown"]);
+
+    expect(preview).toMatchObject({
+      total: 4,
+      answered: 3,
+      unanswered: 1,
+      progress: 75,
+      explanationRequestCount: 2,
+    });
+    expect(preview.items.map(({ answer, explanationRequested }) => [answer, explanationRequested])).toEqual([
+      ["2", true],
+      ["3", false],
+      ["미작성", true],
+      ["긴 서술 답안", false],
+    ]);
+  });
+
+  it("빈 퀴즈 진행률은 0으로 방어하고 저장 Flag만 실제 문항 기준으로 복원", () => {
+    expect(getQuizAnswerPreview({ questions: [] }, {}, []).progress).toBe(0);
+    const exam = parseExamJson(JSON.stringify({
+      questions: [
+        { id: "same", type: "short", question: "첫째" },
+        { id: 2, type: "short", question: "둘째" },
+        { type: "short", question: "셋째" },
+      ],
+    }));
+
+    expect(restoreExplanationRequests(exam, ["same", 2, { position: 2 }, "orphan", { position: 0 }, 2]))
+      .toEqual(["same", 2, { position: 2 }]);
+    expect(restoreExplanationRequests(exam, null)).toEqual([]);
+  });
+
+  it("기존 문항 포함 답안 복사에 Flag만 표시하고 GPT 설명 지시를 덧붙임", () => {
+    const exam: QuizExam = {
+      title: "Flag 확인",
+      questions: [
+        { id: 1, type: "single", question: "선택 문항", choices: ["가", "나"] },
+        { id: 2, type: "essay", question: "미작성 문항" },
+      ],
+    };
+    const text = buildAnswerText(exam, { 0: ["2"] }, [1, 2]);
+
+    expect(text).toContain("답: 2 [자세한 설명 필요]");
+    expect(text).toContain("답: - [자세한 설명 필요]");
+    expect(text).toContain("정답 여부와 무관하게");
+    expect(text).toContain("선지별 판단 근거");
+    expect(buildAnswerText(exam, { 0: ["2"] })).not.toContain("자세한 설명 필요");
   });
 
   it("문제 문자열 내부 Fenced Code와 원본 GPT 지시문을 보존", () => {

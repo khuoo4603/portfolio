@@ -28,6 +28,22 @@ export type QuizRegistration = {
 };
 
 export type QuizAnswers = Record<number, string | string[]>;
+export type QuizQuestionReference = string | number | { position: number };
+
+export type QuizAnswerPreview = {
+  items: Array<{
+    index: number;
+    reference: QuizQuestionReference;
+    answer: string;
+    answered: boolean;
+    explanationRequested: boolean;
+  }>;
+  total: number;
+  answered: number;
+  unanswered: number;
+  progress: number;
+  explanationRequestCount: number;
+};
 
 export type NormalizedCodeBlock = {
   label: string;
@@ -253,15 +269,147 @@ function answerValue(question: QuizQuestion, value: string | string[] | undefine
   return typeof value === "string" ? value.trim() : "";
 }
 
-// 기존 buildAnswerText 출력 형식 보존
-export function buildAnswerText(exam: QuizExam, answers: QuizAnswers) {
+// 실제 ID와 ID가 없는 문항의 위치 식별자 구분
+function questionReference(question: QuizQuestion, index: number): QuizQuestionReference {
+  return question.id !== undefined ? question.id : { position: index };
+}
+
+// 기존 문항 ID와 ID 누락 시 배열 위치 참조 반환
+export function getQuizQuestionReference(question: QuizQuestion, index: number): QuizQuestionReference {
+  return questionReference(question, index);
+}
+
+// 문항 참조를 유형과 위치가 보존되는 비교 키로 정규화
+function referenceKey(reference: QuizQuestionReference) {
+  if (typeof reference === "string") return `string:${reference}`;
+  if (typeof reference === "number") return `number:${String(reference)}`;
+  return `position:${reference.position}`;
+}
+
+// 실제 문항 참조의 동일성 비교 키 반환
+export function getQuizReferenceKey(reference: QuizQuestionReference) {
+  return referenceKey(reference);
+}
+
+// 문항 ID 또는 위치 기반 비교 키 반환
+export function getQuestionReferenceKey(question: QuizQuestion, index: number) {
+  return referenceKey(questionReference(question, index));
+}
+
+// Flag 상태의 개별 문항 참조 토글
+export function toggleExplanationRequest(
+  requests: QuizQuestionReference[],
+  reference: QuizQuestionReference,
+): QuizQuestionReference[] {
+  const target = referenceKey(reference);
+  return requests.some((item) => referenceKey(item) === target)
+    ? requests.filter((item) => referenceKey(item) !== target)
+    : [...requests, reference];
+}
+
+// 저장된 설명 요청을 현재 Quiz의 유효 문항 참조로 복원
+export function restoreExplanationRequests(exam: QuizExam, value: unknown): QuizQuestionReference[] {
+  if (!Array.isArray(value)) return [];
+
+  const available = new Map(exam.questions.map((question, index) => {
+    const reference = questionReference(question, index);
+    return [referenceKey(reference), reference] as const;
+  }));
+  const restored = new Map<string, QuizQuestionReference>();
+  value.forEach((item) => {
+    let candidate: QuizQuestionReference | null = null;
+    if (typeof item === "string" && item.trim()) {
+      candidate = item;
+    } else if (typeof item === "number" && Number.isFinite(item)) {
+      candidate = item;
+    } else if (
+      isRecord(item)
+      && Object.keys(item).length === 1
+      && typeof item.position === "number"
+      && Number.isInteger(item.position)
+      && item.position >= 0
+      && item.position < exam.questions.length
+      && exam.questions[item.position].id === undefined
+    ) {
+      candidate = { position: item.position };
+    }
+
+    if (candidate === null) return;
+    const key = referenceKey(candidate);
+    const reference = available.get(key);
+    if (reference !== undefined) restored.set(key, reference);
+  });
+  return [...restored.values()];
+}
+
+// 네 문항 유형의 유효 답안과 진행률을 기존 상태에서 계산
+export function getQuizAnswerPreview(
+  exam: QuizExam,
+  answers: QuizAnswers,
+  explanationRequests: QuizQuestionReference[],
+): QuizAnswerPreview {
+  const requested = new Set(restoreExplanationRequests(exam, explanationRequests).map(referenceKey));
+  const items = exam.questions.map((question, index) => {
+    const value = answers[index];
+    let answer = "미작성";
+    let answered = false;
+
+    if (question.type === "single" || question.type === "multiple") {
+      const maxChoice = question.choices?.length ?? 0;
+      const selected = Array.isArray(value)
+        ? [...new Set(value.filter((choice) => /^\d+$/.test(choice) && Number(choice) >= 1 && Number(choice) <= maxChoice))]
+            .sort((left, right) => Number(left) - Number(right))
+        : [];
+      const hasAnswer = question.type === "multiple" && selected.length > 0
+        || question.type === "single" && selected.length === 1;
+      if (hasAnswer) {
+        answer = selected.join(", ");
+        answered = true;
+      }
+    } else if (typeof value === "string" && value.trim()) {
+      answer = value.trim();
+      answered = true;
+    }
+
+    const reference = questionReference(question, index);
+    return {
+      index,
+      reference,
+      answer,
+      answered,
+      explanationRequested: requested.has(referenceKey(reference)),
+    };
+  });
+  const total = items.length;
+  const answered = items.filter((item) => item.answered).length;
+  const explanationRequestCount = items.filter((item) => item.explanationRequested).length;
+
+  return {
+    items,
+    total,
+    answered,
+    unanswered: total - answered,
+    progress: total === 0 ? 0 : Math.round((answered / total) * 100),
+    explanationRequestCount,
+  };
+}
+
+// 기존 buildAnswerText 출력 형식과 Flag 채점 지시 보존
+export function buildAnswerText(
+  exam: QuizExam,
+  answers: QuizAnswers,
+  explanationRequests: QuizQuestionReference[] = [],
+) {
   const lines: string[] = [];
+  const requested = new Set(restoreExplanationRequests(exam, explanationRequests).map(referenceKey));
   lines.push(`시험명: ${exam.title || ""}`);
   lines.push(`문항수: ${exam.questions.length}`);
   lines.push("");
 
   exam.questions.forEach((question, index) => {
     const answer = answerValue(question, answers[index]);
+    const explanationRequested = requested.has(referenceKey(questionReference(question, index)));
+    const explanationMarker = explanationRequested ? " [자세한 설명 필요]" : "";
     lines.push(`${index + 1}) [${getTypeLabel(question.type)}] ${question.question || ""}`);
 
     normalizeCodeBlocks(question).forEach((block) => {
@@ -279,15 +427,19 @@ export function buildAnswerText(exam: QuizExam, answers: QuizAnswers) {
         .map((choice, choiceIndex) => `${choiceIndex + 1}.${choice}`)
         .join(" / ");
       lines.push(`선지: ${choiceText}`);
-      lines.push(`답: ${answer || "-"}`);
+      lines.push(`답: ${answer || "-"}${explanationMarker}`);
     }
 
     if (question.type === "short" || question.type === "essay") {
-      lines.push(`답: ${answer || "-"}`);
+      lines.push(`답: ${answer || "-"}${explanationMarker}`);
     }
 
     lines.push("");
   });
+
+  if (requested.size > 0) {
+    lines.push("[자세한 설명 필요] 문항은 정답 여부와 무관하게 핵심 개념, 정답 근거, 풀이 과정 및 필요한 경우 선지별 판단 근거까지 자세히 설명해 주세요.");
+  }
 
   return lines.join("\n");
 }

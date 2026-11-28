@@ -12,6 +12,12 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -60,6 +66,8 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 .andExpect(jsonPath("$.subjectId").value((Object) null))
                 .andExpect(jsonPath("$.quizJson.title").value("Java 기본"))
                 .andExpect(jsonPath("$.responseJson.1").value("2"))
+                .andExpect(jsonPath("$.explanationRequests").isArray())
+                .andExpect(jsonPath("$.explanationRequests.length()").value(0))
                 .andExpect(jsonPath("$.createdAt", endsWith("+09:00")))
                 .andExpect(jsonPath("$.updatedAt", endsWith("+09:00")))
                 .andReturn();
@@ -217,7 +225,8 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Updated Title"))
                 .andExpect(jsonPath("$.quizJson.title").value("교체"))
-                .andExpect(jsonPath("$.responseJson.1").value("2"));
+                .andExpect(jsonPath("$.responseJson").value((Object) null))
+                .andExpect(jsonPath("$.explanationRequests").isEmpty());
 
         mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -253,6 +262,142 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"Forbidden\"}"))
                 .andExpect(status().isNotFound());
+    }
+
+    // 설명 요청의 JSONB 저장·복원·해제와 응답·과목 PATCH 독립성 검증
+    @Test
+    void quizExplanationRequestsPersistRestoreClearAndKeepPatchCompatibility() throws Exception {
+        Long quizId = insertQuiz(userPrincipal.id(), "Flag", VALID_QUIZ_JSON, "{\"1\":\"2\"}",
+                OffsetDateTime.now());
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[]");
+        mockMvc.perform(get(QUIZZES_PATH + "/" + quizId).with(user()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.explanationRequests").isArray())
+                .andExpect(jsonPath("$.explanationRequests.length()").value(0));
+
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"explanationRequests\":[1]}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(admin()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"explanationRequests\":[1]}"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"responseJson\":{\"1\":\"3\"},\"explanationRequests\":[1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.responseJson.1").value("3"))
+                .andExpect(jsonPath("$.explanationRequests[0]").value(1));
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[1]");
+
+        Long subjectId = responseId(mockMvc.perform(post(SUBJECTS_PATH).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"자료구조\"}"))
+                .andExpect(status().isCreated()).andReturn());
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Flag 제목 변경\",\"subjectId\":" + subjectId + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Flag 제목 변경"))
+                .andExpect(jsonPath("$.subjectId").value(subjectId))
+                .andExpect(jsonPath("$.responseJson.1").value("3"))
+                .andExpect(jsonPath("$.explanationRequests[0]").value(1));
+
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"responseJson\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.responseJson").value((Object) null))
+                .andExpect(jsonPath("$.explanationRequests[0]").value(1));
+
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"explanationRequests\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.responseJson").value((Object) null))
+                .andExpect(jsonPath("$.explanationRequests").isEmpty());
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[]");
+
+        for (String invalidFlags : List.of("null", "{}", "[2]", "[1,1]", "[\"1\"]", "[{\"position\":0}]")) {
+            mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"explanationRequests\":" + invalidFlags + "}"))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[]");
+
+        String replacement = "{\"title\":\"교체\",\"questions\":[{\"id\":2,\"type\":\"short\",\"question\":\"새 질문\"}]}";
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quizJson\":" + replacement
+                                + ",\"responseJson\":{\"0\":\"새 답\"},\"explanationRequests\":[2]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizJson.title").value("교체"))
+                .andExpect(jsonPath("$.responseJson").value((Object) null))
+                .andExpect(jsonPath("$.explanationRequests").isEmpty());
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[]");
+    }
+
+    // ID가 없는 기존 문항의 위치 참조 Flag 저장과 잘못된 위치 거부 검증
+    @Test
+    void quizExplanationRequestsSupportLegacyQuestionsWithoutIds() throws Exception {
+        String quizJson = "{\"questions\":[{\"type\":\"short\",\"question\":\"Legacy\"}]}";
+        MvcResult created = mockMvc.perform(post(QUIZZES_PATH).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Legacy\",\"quizJson\":" + quizJson
+                                + ",\"explanationRequests\":[{\"position\":0}]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.explanationRequests[0].position").value(0))
+                .andReturn();
+        Long quizId = responseId(created);
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"explanationRequests\":[{\"position\":1}]}"))
+                .andExpect(status().isBadRequest());
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[{\"position\": 0}]");
+    }
+
+    // PostgreSQL 배타 잠금 기반 Quiz 원본·Flag 동시 수정 정합성 검증
+    @Test
+    void concurrentQuizReplacementAndFlagUpdateDoNotLeaveOrphanFlag() throws Exception {
+        Long quizId = insertQuiz(userPrincipal.id(), "Concurrent", VALID_QUIZ_JSON, "{\"1\":\"2\"}",
+                OffsetDateTime.now());
+        String replacement = "{\"title\":\"교체\",\"questions\":[{\"id\":2,\"type\":\"short\",\"question\":\"새 질문\"}]}";
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<MvcResult> sourceUpdate = executor.submit(() -> {
+                start.await();
+                return mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"quizJson\":" + replacement + "}"))
+                        .andReturn();
+            });
+            Future<MvcResult> flagUpdate = executor.submit(() -> {
+                start.await();
+                return mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"explanationRequests\":[1]}"))
+                        .andReturn();
+            });
+
+            int sourceStatus = sourceUpdate.get(20, TimeUnit.SECONDS).getResponse().getStatus();
+            int flagStatus = flagUpdate.get(20, TimeUnit.SECONDS).getResponse().getStatus();
+            assertThat(sourceStatus).isEqualTo(200);
+            assertThat(flagStatus).isIn(200, 400);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        mockMvc.perform(get(QUIZZES_PATH + "/" + quizId).with(user()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizJson.questions[0].id").value(2))
+                .andExpect(jsonPath("$.responseJson").value((Object) null))
+                .andExpect(jsonPath("$.explanationRequests").isEmpty());
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[]");
     }
 
     // Quiz 삭제의 본인 204와 타 계정·미존재 404 및 데이터 보존 검증
@@ -537,6 +682,12 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
                 "SELECT response_json IS NULL FROM tool_quizzes WHERE id = ?", Boolean.class, quizId
         ));
+    }
+
+    private String explanationRequestsJson(Long quizId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT explanation_requests::text FROM tool_quizzes WHERE id = ?", String.class, quizId
+        );
     }
 
     private OffsetDateTime quizTime(Long quizId, String column) {

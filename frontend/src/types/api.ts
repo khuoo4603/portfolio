@@ -202,6 +202,7 @@ export type QuizListResponse = {
 export type SavedQuiz = QuizSummary & {
   quizJson: unknown;
   responseJson: unknown | null;
+  explanationRequests: unknown;
 };
 
 export type QuizSubject = {

@@ -18,6 +18,7 @@ type DialogFrameProps = {
   variant?: DialogVariant;
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
+  drawer?: boolean;
 };
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
@@ -35,6 +36,7 @@ export default function DialogFrame({
   variant = "default",
   closeOnBackdrop = true,
   closeOnEscape = true,
+  drawer = false,
 }: DialogFrameProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -96,12 +98,12 @@ export default function DialogFrame({
   if (!open) return null;
 
   return (
-    <div className={`${styles.dialogBackdrop} ${compact ? styles.compactBackdrop : ""}`} role="presentation" onMouseDown={(event) => {
+      <div className={`${styles.dialogBackdrop} ${compact ? styles.compactBackdrop : ""} ${drawer ? styles.drawerBackdrop : ""}`} role="presentation" onMouseDown={(event) => {
       if (closeOnBackdrop && event.target === event.currentTarget) onClose();
     }}>
       <div
         ref={dialogRef}
-        className={`${styles.dialogFrame} ${compact ? styles.compactDialog : ""} ${secure ? styles.secureDialog : ""} ${variant === "admin" ? styles.adminDialog : ""}`}
+        className={`${styles.dialogFrame} ${compact ? styles.compactDialog : ""} ${secure ? styles.secureDialog : ""} ${variant === "admin" ? styles.adminDialog : ""} ${drawer ? styles.drawerDialog : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

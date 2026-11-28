@@ -56,12 +56,18 @@ public class QuizService {
     public QuizResponse create(QuizCreateRequest request, AccountPrincipal currentAccount) {
         toolService.requireEnabled(PortfolioConstants.ToolKey.QUIZ);
         quizJsonValidator.validate(request.quizJson());
+        JsonNode explanationRequests = request.explanationRequests();
+        if (explanationRequests == null || explanationRequests.isNull()) {
+            explanationRequests = objectMapper.createArrayNode();
+        }
+        quizJsonValidator.validateExplanationRequests(request.quizJson(), explanationRequests);
 
         ToolQuiz quiz = ToolQuiz.create(
                 currentAccount.id(),
                 request.title(),
                 storedJson(request.quizJson()),
                 storedNullableJson(request.responseJson()),
+                storedJson(explanationRequests),
                 subjectId(request.subjectId(), currentAccount.id())
         );
         return response(toolRepository.saveQuiz(quiz));
@@ -77,25 +83,41 @@ public class QuizService {
     @Transactional
     public QuizResponse update(Long quizId, QuizUpdateRequest request, AccountPrincipal currentAccount) {
         toolService.requireEnabled(PortfolioConstants.ToolKey.QUIZ);
-        ToolQuiz quiz = requireOwnedQuiz(quizId, currentAccount.id());
-        PatchValues.requireAny(request.title(), request.quizJson(), request.responseJson(), request.subjectId());
+        ToolQuiz quiz = toolRepository.findOwnedQuizForUpdate(quizId, currentAccount.id())
+                .orElseThrow(() -> new ApiException(ErrorCode.QUIZ_NOT_FOUND));
+        PatchValues.requireAny(
+                request.title(), request.quizJson(), request.responseJson(), request.explanationRequests(), request.subjectId()
+        );
 
         String title = PatchValues.present(request.title())
                 ? PatchValues.requiredString(request.title(), 200)
                 : quiz.getTitle();
         com.fasterxml.jackson.databind.JsonNode quizJson = quiz.getQuizJson();
+        boolean quizJsonChanged = false;
         if (PatchValues.present(request.quizJson())) {
             quizJsonValidator.validate(request.quizJson());
-            quizJson = storedJson(request.quizJson());
+            com.fasterxml.jackson.databind.JsonNode requestedQuizJson = storedJson(request.quizJson());
+            quizJsonChanged = !quizJson.equals(requestedQuizJson);
+            quizJson = requestedQuizJson;
         }
         com.fasterxml.jackson.databind.JsonNode responseJson = PatchValues.present(request.responseJson())
                 ? storedNullableJson(request.responseJson())
                 : quiz.getResponseJson();
+        com.fasterxml.jackson.databind.JsonNode explanationRequests;
+        if (quizJsonChanged) {
+            responseJson = null;
+            explanationRequests = STORAGE_MAPPER.createArrayNode();
+        } else if (PatchValues.present(request.explanationRequests())) {
+            quizJsonValidator.validateExplanationRequests(apiJson(quizJson), request.explanationRequests());
+            explanationRequests = storedJson(request.explanationRequests());
+        } else {
+            explanationRequests = quiz.getExplanationRequests();
+        }
         Long subjectId = PatchValues.present(request.subjectId())
                 ? subjectId(request.subjectId(), currentAccount.id())
                 : quiz.getSubjectId();
 
-        quiz.update(title, quizJson, responseJson, subjectId, now());
+        quiz.update(title, quizJson, responseJson, explanationRequests, subjectId, now());
         toolRepository.flush();
         return response(quiz);
     }
@@ -144,6 +166,7 @@ public class QuizService {
                 quiz.getSubjectId(),
                 apiJson(quiz.getQuizJson()),
                 apiJson(quiz.getResponseJson()),
+                apiJson(quiz.getExplanationRequests()),
                 kst(quiz.getCreatedAt()),
                 kst(quiz.getUpdatedAt())
         );

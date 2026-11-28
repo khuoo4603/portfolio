@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, Copy, Eraser, FileJson, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Eraser, Eye, FileJson, Flag, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
@@ -13,15 +13,21 @@ import { ApiError, ApiNetworkError, formatApiError } from "@/lib/api/client";
 import type { QuizSubject, QuizSummary } from "@/types/api";
 import {
   buildAnswerText,
+  getQuizAnswerPreview,
+  getQuizQuestionReference,
+  getQuizReferenceKey,
   getTypeLabel,
   normalizeCodeBlocks,
   parseExamJson,
   parseFencedCode,
   parseQuizRegistrationJson,
   readQuizFile,
+  restoreExplanationRequests,
   restoreQuizAnswers,
+  toggleExplanationRequest,
   type QuizAnswers,
   type QuizExam,
+  type QuizQuestionReference,
   type QuizQuestion,
 } from "./quiz-model";
 import { QUIZ_PROMPT } from "./quiz-prompt";
@@ -135,12 +141,18 @@ function QuestionCard({
   question,
   index,
   answer,
+  explanationRequested,
+  anchorId,
   onChange,
+  onToggleExplanation,
 }: {
   question: QuizQuestion;
   index: number;
   answer: string | string[] | undefined;
+  explanationRequested: boolean;
+  anchorId: string;
   onChange: (value: string | string[]) => void;
+  onToggleExplanation: () => void;
 }) {
   const selected = Array.isArray(answer) ? answer : [];
   const questionParts = parseFencedCode(question.question);
@@ -148,11 +160,26 @@ function QuestionCard({
   const prompt = promptIndex >= 0 ? questionParts[promptIndex].content.trim() : question.question;
 
   return (
-    <section className={styles.questionCard} aria-labelledby={`quiz-question-${index}-prompt`}>
+    <section className={styles.questionCard} id={anchorId} aria-labelledby={`quiz-question-${index}-prompt`} tabIndex={-1}>
       <header className={styles.questionHeader}>
         <strong className={`${styles.questionNumber} type-body`}>{String(index + 1).padStart(2, "0")}.</strong>
         <p className={`${styles.questionPrompt} type-body`} id={`quiz-question-${index}-prompt`}>{prompt}</p>
-        <span className={`${styles.questionType} type-small`}>{getTypeLabel(question.type)}</span>
+        <div className={styles.questionHeaderActions}>
+          <span className={`${styles.questionType} type-small`}>{getTypeLabel(question.type)}</span>
+          <button
+            className={`${styles.questionFlagButton} ${explanationRequested ? styles.questionFlagActive : ""}`}
+            type="button"
+            aria-label={explanationRequested ? "설명 요청 해제" : "자세한 설명 요청"}
+            aria-pressed={explanationRequested}
+            title={explanationRequested ? "설명 요청 해제" : "자세한 설명 요청"}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleExplanation();
+            }}
+          >
+            <Flag aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       <QuestionContent question={question} parts={questionParts} promptIndex={promptIndex} />
@@ -210,6 +237,64 @@ function QuestionCard({
         </label>
       ) : null}
     </section>
+  );
+}
+
+// 현재 풀이 상태를 같은 Desktop Panel·Mobile Drawer 표현으로 구성
+function AnswerPreviewContent({
+  preview,
+  onCopy,
+  onSelectQuestion,
+}: {
+  preview: ReturnType<typeof getQuizAnswerPreview>;
+  onCopy: () => void;
+  onSelectQuestion: (index: number) => void;
+}) {
+  return (
+    <div className={styles.answerPanelContent}>
+      <div className={styles.answerProgressSummary}>
+        <div className={`${styles.answerProgressCounts} type-body`}>
+          <strong>{preview.answered} / {preview.total}</strong>
+          <span>{preview.progress}%</span>
+        </div>
+        <div className={`${styles.answerProgressMeta} type-small`}>
+          미작성 {preview.unanswered} · 설명 요청 {preview.explanationRequestCount}
+        </div>
+        <div
+          className={styles.answerProgressTrack}
+          role="progressbar"
+          aria-label="풀이 진행률"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={preview.progress}
+        >
+          <span style={{ width: `${preview.progress}%` }} />
+        </div>
+      </div>
+      {preview.items.length > 0 ? (
+        <ol className={styles.answerPreviewList} aria-label="문항별 답안">
+          {preview.items.map((item) => (
+            <li className={styles.answerPreviewItem} key={getQuizReferenceKey(item.reference)}>
+              <button
+                className={styles.answerPreviewItemButton}
+                type="button"
+                aria-label={`문항 ${item.index + 1}로 이동`}
+                onClick={() => onSelectQuestion(item.index)}
+              >
+                <span className={`${styles.answerPreviewItemNumber} type-small`}>{item.index + 1}</span>
+                <span className={`${styles.answerPreviewItemAnswer} type-small`}>{item.answer}</span>
+                {item.explanationRequested ? (
+                  <span className={`${styles.answerPreviewItemFlag} type-small`} title="자세한 설명 요청">Flag</span>
+                ) : null}
+              </button>
+            </li>
+          ))}
+        </ol>
+      ) : <p className={`${styles.answerPreviewEmpty} type-small`}>문항이 없습니다.</p>}
+      <Button variant="secondary" type="button" onClick={onCopy}>
+        <Copy aria-hidden="true" /> 문항 포함 답안 복사
+      </Button>
+    </div>
   );
 }
 
@@ -554,6 +639,7 @@ function QuizScreenContent() {
   const [quizJson, setQuizJson] = useState<unknown | null>(null);
   const [exam, setExam] = useState<QuizExam | null>(null);
   const [answers, setAnswers] = useState<QuizAnswers>({});
+  const [explanationRequests, setExplanationRequests] = useState<QuizQuestionReference[]>([]);
   const [savedQuizId, setSavedQuizId] = useState<number | null>(null);
   const [savedTitle, setSavedTitle] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -561,6 +647,7 @@ function QuizScreenContent() {
   const [workspaceView, setWorkspaceView] = useState<QuizView>("home");
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [answerDrawerOpen, setAnswerDrawerOpen] = useState(false);
   const [savedQuizzes, setSavedQuizzes] = useState<QuizSummary[]>([]);
   const [subjects, setSubjects] = useState<QuizSubject[]>([]);
   const [sidebarOwnerId, setSidebarOwnerId] = useState<number | null>(null);
@@ -601,13 +688,21 @@ function QuizScreenContent() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const restoreHistoryFocus = useRef(false);
   const isDesktop = useViewportMatch("(min-width: 1024px)", true);
-  const preview = useMemo(() => exam ? buildAnswerText(exam, answers) : "", [answers, exam]);
+  const answerPreview = useMemo(
+    () => exam ? getQuizAnswerPreview(exam, answers, explanationRequests) : null,
+    [answers, exam, explanationRequests],
+  );
   const sidebarMatchesUser = sidebarOwnerId === user.id;
   const activeQuizRef = useRef({ id: savedQuizId, dirty });
+  const currentExamRef = useRef(exam);
 
   useEffect(() => {
     activeQuizRef.current = { id: savedQuizId, dirty };
   }, [dirty, savedQuizId]);
+
+  useEffect(() => {
+    currentExamRef.current = exam;
+  }, [exam]);
 
   // Quiz 진입과 변경 직후 과목과 저장 Quiz 목록 병렬 갱신
   const loadSavedQuizzes = useCallback(async () => {
@@ -641,6 +736,7 @@ function QuizScreenContent() {
           setQuizJson(null);
           setExam(null);
           setAnswers({});
+          setExplanationRequests([]);
           setSavedTitle("");
           setSavedSubjectId(null);
           setDirty(false);
@@ -672,6 +768,8 @@ function QuizScreenContent() {
       setQuizJson(null);
       setExam(null);
       setAnswers({});
+      setExplanationRequests([]);
+      setAnswerDrawerOpen(false);
       setSavedQuizId(null);
       setSavedSubjectId(null);
       setSavedTitle("");
@@ -727,11 +825,14 @@ function QuizScreenContent() {
     if (typeof window.matchMedia !== "function") return undefined;
 
     const desktopQuery = window.matchMedia("(min-width: 1024px)");
-    const closeDrawerOnDesktop = (event: MediaQueryListEvent) => {
-      if (event.matches) setHistoryOpen(false);
+    const closeDrawersOnDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setHistoryOpen(false);
+        setAnswerDrawerOpen(false);
+      }
     };
-    desktopQuery.addEventListener("change", closeDrawerOnDesktop);
-    return () => desktopQuery.removeEventListener("change", closeDrawerOnDesktop);
+    desktopQuery.addEventListener("change", closeDrawersOnDesktop);
+    return () => desktopQuery.removeEventListener("change", closeDrawersOnDesktop);
   }, []);
 
   // Tablet·Mobile 이력 Drawer의 Escape 종료와 배경 Scroll 잠금
@@ -807,6 +908,7 @@ function QuizScreenContent() {
       setQuizJson(parsedJson);
       setExam(parsedExam);
       setAnswers({});
+      setExplanationRequests([]);
       setSavedQuizId(null);
       setSavedSubjectId(null);
       setSavedTitle(parsedExam.title?.trim() ?? "");
@@ -834,6 +936,8 @@ function QuizScreenContent() {
     setQuizJson(null);
     setExam(null);
     setAnswers({});
+    setExplanationRequests([]);
+    setAnswerDrawerOpen(false);
     setSavedQuizId(null);
     setSavedSubjectId(null);
     setSavedTitle("");
@@ -1082,9 +1186,10 @@ function QuizScreenContent() {
     setSaveStatus("saving");
     try {
       const payload = { title, quizJson, responseJson: answers, subjectId: saveSubjectId };
+      const savePayload = { ...payload, explanationRequests };
       const saved = savedQuizId === null
-        ? await createQuiz(payload)
-        : await updateQuiz(savedQuizId, payload);
+        ? await createQuiz(savePayload)
+        : await updateQuiz(savedQuizId, savePayload);
       setSavedQuizId(saved.id);
       setSavedTitle(saved.title);
       setSavedSubjectId(saved.subjectId);
@@ -1124,6 +1229,7 @@ function QuizScreenContent() {
       setQuizJson(saved.quizJson);
       setExam(parsedExam);
       setAnswers(restoredAnswers);
+      setExplanationRequests(restoreExplanationRequests(parsedExam, saved.explanationRequests));
       setSavedQuizId(saved.id);
       setSavedTitle(saved.title);
       setSavedSubjectId(saved.subjectId);
@@ -1190,6 +1296,7 @@ function QuizScreenContent() {
 
   // Tablet·Mobile Drawer 열기와 저장 목록 최신화
   const openHistoryDrawer = () => {
+    setAnswerDrawerOpen(false);
     setHistoryOpen(true);
     void loadSavedQuizzes();
   };
@@ -1347,11 +1454,41 @@ function QuizScreenContent() {
       return;
     }
     try {
-      await copyText(buildAnswerText(exam, answers));
+      await copyText(buildAnswerText(exam, answers, explanationRequests));
       notify({ type: "success", title: "복사 완료", message: "문항 포함 답안을 복사했습니다." });
     } catch {
       notify({ type: "error", title: "복사 실패", message: "브라우저 권한을 확인하세요." });
     }
+  };
+
+  // Preview 문항 선택 시 모바일 Drawer 종료 후 해당 문제에 Focus 이동
+  const focusQuestion = (index: number) => {
+    const targetExam = exam;
+    if (!targetExam?.questions[index]) return;
+    const moveFocus = () => {
+      if (currentExamRef.current !== targetExam) return;
+      const reference = getQuizQuestionReference(targetExam.questions[index], index);
+      const anchorId = `quiz-question-anchor-${encodeURIComponent(getQuizReferenceKey(reference))}`;
+      const question = document.getElementById(anchorId);
+      if (!question) return;
+      const reducedMotion = typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      question.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+      question.focus({ preventScroll: true });
+    };
+
+    if (!isDesktop && answerDrawerOpen) {
+      setAnswerDrawerOpen(false);
+      window.setTimeout(moveFocus, 50);
+      return;
+    }
+    moveFocus();
+  };
+
+  // 특정 문항의 설명 요청 Flag 변경
+  const toggleQuestionExplanation = (reference: QuizQuestionReference) => {
+    setExplanationRequests((current) => toggleExplanationRequest(current, reference));
+    markChanged();
   };
 
   return (
@@ -1457,7 +1594,7 @@ function QuizScreenContent() {
           ) : null}
 
           <div className={styles.quizMain}>
-            <div className={styles.quizContent}>
+            <div className={`${styles.quizContent} ${workspaceView === "solver" ? styles.quizContentSolver : ""}`}>
               <header className={`${styles.pageHeader} ${styles.quizPageHeader}`}>
                 <div className={styles.quizPageHeaderInner}>
                   <h1 className="type-heading">{workspaceView === "home" ? "전체 퀴즈" : "Quiz"}</h1>
@@ -1719,39 +1856,43 @@ function QuizScreenContent() {
                       {[exam.description || "", `총 ${exam.questions.length}문항`].filter(Boolean).join(" · ")}
                     </p>
                   </div>
-                  <Button variant="secondary" type="button" onClick={() => void handleAnswerCopy()}>
-                    <Copy aria-hidden="true" /> 문항 포함 답안 복사
-                  </Button>
                 </div>
                     </section>
 
                     <div className={styles.questionList}>
-                      {exam.questions.map((question, index) => (
-                        <QuestionCard
-                          key={`${String(question.id || index + 1)}-${index}`}
-                          question={question}
-                          index={index}
-                          answer={answers[index]}
-                          onChange={(value) => {
-                            setAnswers((current) => ({ ...current, [index]: value }));
-                            markChanged();
-                          }}
-                        />
-                      ))}
+                      {exam.questions.map((question, index) => {
+                        const reference = getQuizQuestionReference(question, index);
+                        const key = getQuizReferenceKey(reference);
+                        const requested = explanationRequests.some((item) => getQuizReferenceKey(item) === key);
+                        return (
+                          <QuestionCard
+                            key={key}
+                            question={question}
+                            index={index}
+                            answer={answers[index]}
+                            explanationRequested={requested}
+                            anchorId={`quiz-question-anchor-${encodeURIComponent(key)}`}
+                            onChange={(value) => {
+                              setAnswers((current) => ({ ...current, [index]: value }));
+                              markChanged();
+                            }}
+                            onToggleExplanation={() => toggleQuestionExplanation(reference)}
+                          />
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <details className={styles.answerPanel} open>
-                    <summary className={styles.answerPanelHeading}>
-                      <h2 className="type-title">Answer Preview</h2>
-                    </summary>
-                    <textarea
-                      className={`${styles.answerPreview} type-body`}
-                      aria-label="현재 답안 미리보기"
-                      value={preview}
-                      readOnly
-                    />
-                  </details>
+                  {isDesktop && answerPreview ? (
+                    <aside className={styles.answerPanel} aria-label="답안 미리보기">
+                      <h2 className={`${styles.answerPanelHeading} type-title`}>답안 미리보기</h2>
+                      <AnswerPreviewContent
+                        preview={answerPreview}
+                        onCopy={() => void handleAnswerCopy()}
+                        onSelectQuestion={focusQuestion}
+                      />
+                    </aside>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -1770,6 +1911,34 @@ function QuizScreenContent() {
           <PanelLeftOpen aria-hidden="true" />
         </button>
       ) : null}
+      {!isDesktop && workspaceView === "solver" && answerPreview && !historyOpen ? (
+        <button
+          className={styles.quizAnswerToggle}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={answerDrawerOpen}
+          onClick={() => {
+            setHistoryOpen(false);
+            setAnswerDrawerOpen(true);
+          }}
+        >
+          <Eye aria-hidden="true" /> 답안 {answerPreview.answered}/{answerPreview.total}
+        </button>
+      ) : null}
+      <DialogFrame
+        open={!isDesktop && answerDrawerOpen && workspaceView === "solver" && answerPreview !== null}
+        drawer
+        title="답안 미리보기"
+        onClose={() => setAnswerDrawerOpen(false)}
+      >
+        {answerPreview ? (
+          <AnswerPreviewContent
+            preview={answerPreview}
+            onCopy={() => void handleAnswerCopy()}
+            onSelectQuestion={focusQuestion}
+          />
+        ) : null}
+      </DialogFrame>
       <DialogFrame
         open={subjectDialog !== null}
         compact

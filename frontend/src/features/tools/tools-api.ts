@@ -12,6 +12,7 @@ export type QuizSavePayload = {
   title: string;
   quizJson: unknown;
   responseJson: unknown;
+  explanationRequests?: unknown;
   subjectId?: number | null;
 };
 
