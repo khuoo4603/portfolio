@@ -2,6 +2,7 @@
 
 import { ChevronDown, ChevronRight, Copy, Eraser, Eye, FileJson, Flag, Folder, FolderOpen, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
 import Button from "@/components/ui/button";
@@ -9,7 +10,7 @@ import DialogFrame from "@/components/ui/dialog-frame";
 import Select from "@/components/ui/select";
 import dropdownStyles from "@/components/ui/select.module.css";
 import { NotificationProvider, useNotification } from "@/components/ui/notification/notification-provider";
-import { ApiError, ApiNetworkError, formatApiError } from "@/lib/api/client";
+import { ApiError, ApiNetworkError } from "@/lib/api/client";
 import type { QuizSubject, QuizSummary } from "@/types/api";
 import {
   buildAnswerText,
@@ -30,6 +31,13 @@ import {
   type QuizQuestionReference,
   type QuizQuestion,
 } from "./quiz-model";
+import {
+  createQuizWorkspaceSnapshot,
+  hasQuizJsonDraft,
+  hasQuizWorkspaceChanges,
+  type QuizWorkspaceSnapshot,
+} from "./quiz-workspace";
+import { formatQuizError } from "./quiz-errors";
 import { QUIZ_PROMPT } from "./quiz-prompt";
 import {
   createQuiz,
@@ -46,9 +54,8 @@ import { useToolsSession } from "./tools-shell";
 import styles from "./tools.module.css";
 
 type QuizConfirmation =
-  | { kind: "replace-json" }
-  | { kind: "new-quiz" }
-  | { kind: "restore"; quizId: number; title: string }
+  | { kind: "reset-draft" }
+  | { kind: "reset-answers" }
   | { kind: "delete"; quizId: number; title: string };
 
 type QuizView = "home" | "solver";
@@ -65,6 +72,22 @@ type FileRegistrationItem = {
 };
 
 type SaveStatus = "unsaved" | "saved" | "changes" | "saving" | "error";
+
+type PendingNavigation = {
+  id: number;
+  kind: "link" | "history" | "workspace";
+  href: string;
+  resume?: () => void;
+  cancel?: (reason: DOMException) => void;
+};
+
+type QuizGuardState = {
+  dirty: boolean;
+  hasDraft: boolean;
+  shouldWarn: boolean;
+  canSave: boolean;
+  canDiscard: boolean;
+};
 
 type SubjectDialog =
   | { kind: "create" }
@@ -620,12 +643,15 @@ function SavedQuizHistory({
 
 // 기존 Quiz Engine과 개인 저장 Workspace를 결합한 화면
 export default function QuizScreen() {
-  const { isProviderMounted } = useNotification();
-
-  return isProviderMounted ? <QuizScreenContent /> : <NotificationProvider><QuizScreenContent /></NotificationProvider>;
+  return (
+    <NotificationProvider topOffset="calc(var(--portfolio-header-height, var(--space-64)) + var(--space-20))" variant="quiz">
+      <QuizScreenContent />
+    </NotificationProvider>
+  );
 }
 
 function QuizScreenContent() {
+  const router = useRouter();
   const { hasTool, user } = useToolsSession();
   const { notify } = useNotification();
   const quizEnabled = hasTool("QUIZ");
@@ -642,8 +668,9 @@ function QuizScreenContent() {
   const [explanationRequests, setExplanationRequests] = useState<QuizQuestionReference[]>([]);
   const [savedQuizId, setSavedQuizId] = useState<number | null>(null);
   const [savedTitle, setSavedTitle] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("unsaved");
+  const [savedSnapshot, setSavedSnapshot] = useState<QuizWorkspaceSnapshot | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<"saving" | "error" | null>(null);
+  const [saveInProgress, setSaveInProgress] = useState(false);
   const [workspaceView, setWorkspaceView] = useState<QuizView>("home");
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -670,12 +697,18 @@ function QuizScreenContent() {
   const [moveBusy, setMoveBusy] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveSubjectId, setSaveSubjectId] = useState<number | null>(null);
+  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
+  const [navigationBusy, setNavigationBusy] = useState(false);
   const [subjectMenuId, setSubjectMenuId] = useState<number | null>(null);
   const [quizMenuId, setQuizMenuId] = useState<number | null>(null);
   const confirmInFlight = useRef(false);
   const directRegistrationInFlight = useRef(false);
   const fileBatchInFlight = useRef(false);
   const fileItemSequence = useRef(0);
+  const navigationSequence = useRef(0);
+  const pendingNavigationRef = useRef<PendingNavigation | null>(null);
+  const saveRequest = useRef(0);
+  const saveInFlight = useRef(false);
   const sidebarRequest = useRef(0);
   const detailRequest = useRef(0);
   const detailSelection = useRef<number | null>(null);
@@ -688,6 +721,75 @@ function QuizScreenContent() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const restoreHistoryFocus = useRef(false);
   const isDesktop = useViewportMatch("(min-width: 1024px)", true);
+  const currentSnapshot = useMemo(() => exam && quizJson !== null ? createQuizWorkspaceSnapshot({
+    title: savedTitle,
+    subjectId: saveDialogOpen ? saveSubjectId : savedSubjectId,
+    quizJson,
+    answers,
+    explanationRequests,
+  }) : null, [answers, exam, explanationRequests, quizJson, saveDialogOpen, saveSubjectId, savedSubjectId, savedTitle]);
+  const hasPendingFiles = fileItems.some((item) => item.file !== null && item.status !== "success");
+  const hasJsonDraft = hasQuizJsonDraft(jsonInput, quizJson, quizJson === null);
+  const dirty = Boolean(exam && (savedQuizId === null || savedSnapshot === null))
+    || Boolean(currentSnapshot && savedSnapshot && hasQuizWorkspaceChanges(currentSnapshot, savedSnapshot))
+    || hasJsonDraft
+    || hasPendingFiles;
+  const navigationDraftDescription = [
+    hasJsonDraft ? exam ? "Quiz JSON 수정 초안" : "등록 전 JSON 입력" : "",
+    hasPendingFiles ? "처리하지 않은 첨부 파일" : "",
+  ].filter(Boolean).join(" 및 ");
+  const hasAnswerChanges = Boolean(currentSnapshot && (savedSnapshot
+    ? currentSnapshot.answers !== savedSnapshot.answers
+      || currentSnapshot.explanationRequests !== savedSnapshot.explanationRequests
+    : currentSnapshot.answers !== "[]" || currentSnapshot.explanationRequests !== "[]"));
+  const hasMetadataChanges = Boolean(currentSnapshot && savedSnapshot
+    && (currentSnapshot.title !== savedSnapshot.title || currentSnapshot.subjectId !== savedSnapshot.subjectId));
+  const navigationChangeDescription = [
+    savedQuizId === null && exam ? "새 Quiz" : "",
+    hasMetadataChanges ? "저장 제목·과목" : "",
+    hasAnswerChanges ? "답안·설명 요청" : "",
+  ].filter(Boolean).join(" 및 ");
+  const saveStatus: SaveStatus = saveInProgress ? "saving" : saveFeedback
+    ?? (savedQuizId === null ? "unsaved" : dirty ? "changes" : "saved");
+  const workspaceState = {
+    ownerId: user.id,
+    quizId: savedQuizId,
+    snapshot: currentSnapshot,
+    hasJsonDraft,
+    hasPendingFiles,
+    dirty,
+  };
+  const workspaceStateRef = useRef(workspaceState);
+  const guardState: QuizGuardState = {
+    dirty,
+    hasDraft: hasJsonDraft || hasPendingFiles,
+    shouldWarn: dirty || registrationBusy || fileBatchBusy || saveInProgress,
+    canSave: Boolean(dirty && currentSnapshot && exam && quizJson !== null
+      && !hasJsonDraft && !hasPendingFiles && !registrationBusy && !fileBatchBusy
+      && !saveInProgress && savedTitle.trim()),
+    canDiscard: !registrationBusy && !fileBatchBusy && !saveInProgress,
+  };
+  const guardStateRef = useRef(guardState);
+  useEffect(() => {
+    workspaceStateRef.current = {
+      ownerId: user.id,
+      quizId: savedQuizId,
+      snapshot: currentSnapshot,
+      hasJsonDraft,
+      hasPendingFiles,
+      dirty,
+    };
+    guardStateRef.current = {
+      dirty,
+      hasDraft: hasJsonDraft || hasPendingFiles,
+      shouldWarn: dirty || registrationBusy || fileBatchBusy || saveInProgress,
+      canSave: Boolean(dirty && currentSnapshot && exam && quizJson !== null
+        && !hasJsonDraft && !hasPendingFiles && !registrationBusy && !fileBatchBusy
+        && !saveInProgress && savedTitle.trim()),
+      canDiscard: !registrationBusy && !fileBatchBusy && !saveInProgress,
+    };
+  }, [user.id, savedQuizId, currentSnapshot, hasJsonDraft, hasPendingFiles, dirty,
+    registrationBusy, fileBatchBusy, saveInProgress, exam, quizJson, savedTitle]);
   const answerPreview = useMemo(
     () => exam ? getQuizAnswerPreview(exam, answers, explanationRequests) : null,
     [answers, exam, explanationRequests],
@@ -695,6 +797,129 @@ function QuizScreenContent() {
   const sidebarMatchesUser = sidebarOwnerId === user.id;
   const activeQuizRef = useRef({ id: savedQuizId, dirty });
   const currentExamRef = useRef(exam);
+
+  // 이탈 확인을 위한 단일 Pending Navigation 보관
+  const openNavigationGuard = (request: PendingNavigation) => {
+    if (pendingNavigationRef.current) return false;
+    pendingNavigationRef.current = request;
+    setPendingNavigation(request);
+    return true;
+  };
+
+  // 확인 완료 후 보류한 내부 경로 또는 History 이동 실행
+  const continuePendingNavigation = (requestId: number) => {
+    const request = pendingNavigationRef.current;
+    if (!request || request.id !== requestId) return;
+    pendingNavigationRef.current = null;
+    setPendingNavigation(null);
+    if (request.kind === "link") router.push(request.href);
+    else request.resume?.();
+  };
+
+  // 이탈 확인 취소 시 화면과 History 위치 보존
+  const cancelPendingNavigation = () => {
+    const request = pendingNavigationRef.current;
+    if (!request || navigationBusy) return;
+    pendingNavigationRef.current = null;
+    setPendingNavigation(null);
+    request.cancel?.(new DOMException("Quiz 이동 취소", "AbortError"));
+  };
+
+  // 사용자가 선택한 작업 유형에 따라 브라우저 내부 이동 보류
+  useEffect(() => {
+    const handleLinkClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest("a[href]");
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download")
+        || link.target && link.target !== "_self") return;
+
+      let destination: URL;
+      try {
+        destination = new URL(link.href, window.location.href);
+      } catch {
+        return;
+      }
+      if ((destination.protocol !== "http:" && destination.protocol !== "https:")
+        || destination.origin !== window.location.origin
+        || destination.pathname === window.location.pathname && destination.search === window.location.search) return;
+
+      const guard = guardStateRef.current;
+      if (!guard.shouldWarn) return;
+      event.preventDefault();
+      if (pendingNavigationRef.current) {
+        notify({ type: "warning", title: "이동 확인 중", message: "현재 이동 확인을 마친 뒤 다시 시도하세요." });
+        return;
+      }
+      if (!guard.canDiscard) {
+        notify({ type: "warning", title: "요청 처리 중", message: "등록 또는 저장 요청이 끝난 뒤 다시 이동하세요." });
+        return;
+      }
+      openNavigationGuard({
+        id: ++navigationSequence.current,
+        kind: "link",
+        href: `${destination.pathname}${destination.search}${destination.hash}`,
+      });
+    };
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!guardStateRef.current.shouldWarn) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+
+    const handleNavigate = (event: Event) => {
+      const navigationEvent = event as Event & {
+        canIntercept?: boolean;
+        navigationType?: string;
+        destination?: { url: string };
+        intercept?: (options: { handler: () => Promise<void> }) => void;
+      };
+      const guard = guardStateRef.current;
+      if (navigationEvent.navigationType !== "traverse" || !guard.shouldWarn
+        || !navigationEvent.canIntercept || !navigationEvent.intercept || !navigationEvent.destination?.url) return;
+
+      let destination: URL;
+      try {
+        destination = new URL(navigationEvent.destination.url, window.location.href);
+      } catch {
+        return;
+      }
+      if (destination.origin !== window.location.origin) return;
+
+      try {
+        navigationEvent.intercept({
+          handler: () => new Promise<void>((resolve, reject) => {
+            const opened = openNavigationGuard({
+              id: ++navigationSequence.current,
+              kind: "history",
+              href: destination.href,
+              resume: resolve,
+              cancel: reject,
+            });
+            if (!opened) reject(new DOMException("다른 Quiz 이동 확인 중", "AbortError"));
+          }),
+        });
+      } catch {
+        notify({ type: "warning", title: "이동 확인을 시작하지 못함", message: "현재 화면에서 다시 이동을 시도하세요." });
+      }
+    };
+
+    document.addEventListener("click", handleLinkClick, true);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    const navigationApi = (window as Window & { navigation?: EventTarget }).navigation;
+    navigationApi?.addEventListener("navigate", handleNavigate);
+    return () => {
+      document.removeEventListener("click", handleLinkClick, true);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      navigationApi?.removeEventListener("navigate", handleNavigate);
+      const request = pendingNavigationRef.current;
+      if (request?.kind === "history") {
+        pendingNavigationRef.current = null;
+        request.cancel?.(new DOMException("Quiz 화면 종료", "AbortError"));
+      }
+    };
+  }, [notify, router]);
 
   useEffect(() => {
     activeQuizRef.current = { id: savedQuizId, dirty };
@@ -730,7 +955,7 @@ function QuizScreenContent() {
       if (activeQuiz.id !== null && !quizResponse.items.some((quiz) => quiz.id === activeQuiz.id)) {
         setSavedQuizId(null);
         if (activeQuiz.dirty) {
-          setSaveStatus("unsaved");
+          setSavedSnapshot(null);
         } else {
           setJsonInput("");
           setQuizJson(null);
@@ -739,9 +964,8 @@ function QuizScreenContent() {
           setExplanationRequests([]);
           setSavedTitle("");
           setSavedSubjectId(null);
-          setDirty(false);
+          setSavedSnapshot(null);
           setWorkspaceView("home");
-          setSaveStatus("unsaved");
         }
       }
       sidebarOwnerRef.current = ownerId;
@@ -752,8 +976,8 @@ function QuizScreenContent() {
       sidebarOwnerRef.current = ownerId;
       setSidebarOwnerId(ownerId);
       setSavedListLoaded(false);
-      setSavedLoadError(formatApiError(caught));
-      notify({ type: "error", title: "저장 목록 불러오기 실패", message: formatApiError(caught) });
+      setSavedLoadError(formatQuizError(caught));
+      notify({ type: "error", title: "저장 목록 불러오기 실패", message: formatQuizError(caught) });
     } finally {
       if (requestId === sidebarRequest.current) setSavedLoading(false);
     }
@@ -762,6 +986,9 @@ function QuizScreenContent() {
   // 계정 전환 시 이전 목록 요청 무효화
   useEffect(() => {
     if (currentUserId.current !== user.id) {
+      saveRequest.current += 1;
+      saveInFlight.current = false;
+      setSaveInProgress(false);
       detailRequest.current += 1;
       detailSelection.current = null;
       setJsonInput("");
@@ -782,7 +1009,8 @@ function QuizScreenContent() {
       setFileItems([]);
       setRegistrationError("");
       setRegistrationSuccess("");
-      setDirty(false);
+      setSavedSnapshot(null);
+      setSaveFeedback(null);
       setWorkspaceView("home");
     }
     currentUserId.current = user.id;
@@ -895,10 +1123,7 @@ function QuizScreenContent() {
     );
   }
 
-  const markChanged = () => {
-    setDirty(true);
-    setSaveStatus(savedQuizId === null ? "unsaved" : "changes");
-  };
+  const markChanged = () => setSaveFeedback(null);
 
   // 기존 Parser 검증 후 신규 미저장 Workspace 교체
   const loadJson = () => {
@@ -910,11 +1135,11 @@ function QuizScreenContent() {
       setAnswers({});
       setExplanationRequests([]);
       setSavedQuizId(null);
+      setSavedSnapshot(null);
       setSavedSubjectId(null);
       setSavedTitle(parsedExam.title?.trim() ?? "");
-      setDirty(true);
+      setSaveFeedback(null);
       setWorkspaceView("solver");
-      setSaveStatus("unsaved");
       notify({ type: "success", title: "문제 불러오기 완료", message: "문제를 정상적으로 불러왔습니다." });
     } catch (caught) {
       notify({ type: "error", title: "문제 불러오기 실패", message: caught instanceof Error ? caught.message : "JSON 내용을 확인하세요." });
@@ -923,15 +1148,24 @@ function QuizScreenContent() {
 
   // 미저장 Workspace가 있을 때 사이트 확인 Dialog 우선 표시
   const handleLoad = () => {
+    if (registrationBusy || fileBatchBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "문제를 불러올 수 없음", message: "등록 또는 저장 요청이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
     if (exam && dirty) {
-      setConfirmation({ kind: "replace-json" });
+      openNavigationGuard({
+        id: ++navigationSequence.current,
+        kind: "workspace",
+        href: "새 JSON 불러오기",
+        resume: loadJson,
+      });
       return;
     }
     loadJson();
   };
 
-  // 입력·문제·답안·저장 상태 전체 초기화
-  const handleReset = () => {
+  // 신규 입력·선택 Workspace와 미완료 파일 초안 초기화
+  const resetWorkspace = () => {
     setJsonInput("");
     setQuizJson(null);
     setExam(null);
@@ -941,9 +1175,32 @@ function QuizScreenContent() {
     setSavedQuizId(null);
     setSavedSubjectId(null);
     setSavedTitle("");
-    setDirty(false);
+    setSavedSnapshot(null);
+    setSaveFeedback(null);
+    setFileItems([]);
+    setRegistrationError("");
+    setRegistrationSuccess("");
     setWorkspaceView("home");
-    setSaveStatus("unsaved");
+  };
+
+  // 풀이 초기화와 등록 전 Draft 초기화를 서로 분리
+  const handleReset = () => {
+    if (registrationBusy || fileBatchBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "초기화할 수 없음", message: "등록 또는 저장 요청이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
+    if (exam && workspaceView === "solver") {
+      const hasAnswers = Object.values(answers).some((value) => Array.isArray(value)
+        ? value.length > 0
+        : Boolean(value.trim()));
+      if (hasAnswers || explanationRequests.length > 0) setConfirmation({ kind: "reset-answers" });
+      return;
+    }
+    if (dirty) {
+      setConfirmation({ kind: "reset-draft" });
+      return;
+    }
+    resetWorkspace();
   };
 
   // 입력 Snapshot만 저장하고 진행 중 새 JSON은 유지
@@ -976,9 +1233,7 @@ function QuizScreenContent() {
       void loadSavedQuizzes();
     } catch (caught) {
       if (ownerId !== currentUserId.current) return;
-      const message = caught instanceof ApiError || caught instanceof ApiNetworkError
-        ? formatApiError(caught)
-        : caught instanceof Error ? caught.message : "Quiz 등록에 실패했습니다.";
+      const message = formatQuizError(caught);
       const uncertain = caught instanceof ApiNetworkError
         || !(caught instanceof ApiError)
         || caught.status >= 500;
@@ -1063,9 +1318,7 @@ function QuizScreenContent() {
             : candidate));
         } catch (caught) {
           if (ownerId !== currentUserId.current) return;
-          const message = caught instanceof ApiError || caught instanceof ApiNetworkError
-            ? formatApiError(caught)
-            : caught instanceof Error ? caught.message : "파일 등록에 실패했습니다.";
+          const message = formatQuizError(caught);
           const uncertain = requestSent && (
             caught instanceof ApiNetworkError
             || !(caught instanceof ApiError)
@@ -1137,20 +1390,25 @@ function QuizScreenContent() {
 
   // 새 Quiz 시작 전 미저장 입력 보호
   const startNewQuiz = () => {
-    setHistoryOpen(false);
-    let hasUnparsedJson = Boolean(jsonInput.trim());
-    if (hasUnparsedJson && quizJson !== null) {
-      try {
-        hasUnparsedJson = JSON.stringify(JSON.parse(jsonInput)) !== JSON.stringify(quizJson);
-      } catch {
-        hasUnparsedJson = true;
-      }
-    }
-    if (dirty || hasUnparsedJson) {
-      setConfirmation({ kind: "new-quiz" });
+    if (registrationBusy || fileBatchBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "새 Quiz를 시작할 수 없음", message: "등록 또는 저장 요청이 끝난 뒤 다시 시도하세요." });
       return;
     }
-    handleReset();
+    if (dirty) {
+      openNavigationGuard({
+        id: ++navigationSequence.current,
+        kind: "workspace",
+        href: "새 Quiz",
+        resume: () => {
+          setHistoryOpen(false);
+          resetWorkspace();
+          window.requestAnimationFrame(() => jsonInputRef.current?.focus());
+        },
+      });
+      return;
+    }
+    setHistoryOpen(false);
+    resetWorkspace();
     window.requestAnimationFrame(() => jsonInputRef.current?.focus());
   };
 
@@ -1164,13 +1422,13 @@ function QuizScreenContent() {
   // 저장 Dialog 표시 전 Quiz 입력 상태 검증
   const openSaveDialog = () => {
     if (!exam || quizJson === null) {
-      setSaveStatus("error");
+      setSaveFeedback("error");
       notify({ type: "error", title: "저장할 수 없음", message: "먼저 문제를 불러오세요." });
       return;
     }
     const title = savedTitle.trim();
     if (!title) {
-      setSaveStatus("error");
+      setSaveFeedback("error");
       notify({ type: "error", title: "저장할 수 없음", message: "저장 제목을 입력해 주세요." });
       return;
     }
@@ -1180,31 +1438,102 @@ function QuizScreenContent() {
 
   // 신규 POST 또는 기존 ID PATCH 기반 Workspace 저장
   const handleSave = async () => {
-    if (!exam || quizJson === null) return;
+    if (!exam || quizJson === null || saveInFlight.current) return { success: false, clean: false };
     const title = savedTitle.trim();
-    if (!title) return;
-    setSaveStatus("saving");
+    if (!title) {
+      setSaveFeedback("error");
+      notify({ type: "error", title: "저장할 수 없음", message: "저장 제목을 입력해 주세요." });
+      return { success: false, clean: false };
+    }
+    const targetId = savedQuizId;
+    const ownerId = user.id;
+    const requestId = ++saveRequest.current;
+    const subjectId = saveDialogOpen ? saveSubjectId : savedSubjectId;
+    const submittedAnswers = Object.fromEntries(Object.entries(answers).map(([index, value]) => [
+      index,
+      Array.isArray(value) ? [...value] : value,
+    ])) as QuizAnswers;
+    const submittedRequests = explanationRequests.map((reference) => (
+      typeof reference === "object" ? { ...reference } : reference
+    ));
+    const submittedSnapshot = createQuizWorkspaceSnapshot({
+      title,
+      subjectId,
+      quizJson,
+      answers: submittedAnswers,
+      explanationRequests: submittedRequests,
+    });
+    saveInFlight.current = true;
+    setSaveInProgress(true);
+    setSaveFeedback("saving");
     try {
-      const payload = { title, quizJson, responseJson: answers, subjectId: saveSubjectId };
-      const savePayload = { ...payload, explanationRequests };
-      const saved = savedQuizId === null
-        ? await createQuiz(savePayload)
-        : await updateQuiz(savedQuizId, savePayload);
+      const saved = targetId === null
+        ? await createQuiz({
+          title,
+          quizJson,
+          responseJson: submittedAnswers,
+          explanationRequests: submittedRequests,
+          subjectId,
+        })
+        : await updateQuiz(targetId, {
+          title,
+          responseJson: submittedAnswers,
+          explanationRequests: submittedRequests,
+          subjectId,
+        });
+      if (requestId !== saveRequest.current || ownerId !== currentUserId.current
+        || ownerId !== workspaceStateRef.current.ownerId || targetId !== workspaceStateRef.current.quizId) {
+        return { success: false, clean: false };
+      }
+      if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0 || targetId !== null && saved.id !== targetId) {
+        throw new Error("저장 응답에서 Quiz ID를 확인하지 못했습니다.");
+      }
+      const latest = workspaceStateRef.current;
+      const clean = latest.snapshot !== null
+        && !latest.hasJsonDraft
+        && !latest.hasPendingFiles
+        && !hasQuizWorkspaceChanges(latest.snapshot, submittedSnapshot);
       setSavedQuizId(saved.id);
-      setSavedTitle(saved.title);
       setSavedSubjectId(saved.subjectId);
+      setSavedSnapshot(submittedSnapshot);
+      setSaveFeedback(null);
       if (saved.subjectId !== null) {
         setExpandedSubjectIds((current) => new Set(current).add(saved.subjectId!));
       }
-      setDirty(false);
-      setSaveStatus("saved");
       setSaveDialogOpen(false);
-      notify({ type: "success", title: "저장 완료", message: `“${saved.title}”을 저장했습니다.` });
+      notify(clean
+        ? { type: "success", title: "저장 완료", message: `“${saved.title}”을 저장했습니다.` }
+        : { type: "warning", title: "추가 변경사항 미저장", message: "제출 시점의 Quiz를 저장했습니다. 이후 입력은 저장되지 않았습니다." });
       void loadSavedQuizzes();
+      return { success: true, clean };
     } catch (caught) {
-      setDirty(true);
-      setSaveStatus("error");
-      notify({ type: "error", title: "저장 실패", message: formatApiError(caught) });
+      if (requestId !== saveRequest.current || ownerId !== currentUserId.current
+        || ownerId !== workspaceStateRef.current.ownerId || targetId !== workspaceStateRef.current.quizId) {
+        return { success: false, clean: false };
+      }
+      setSaveFeedback("error");
+      notify({ type: "error", title: "저장 실패", message: formatQuizError(caught) });
+      return { success: false, clean: false };
+    } finally {
+      if (requestId === saveRequest.current) {
+        saveInFlight.current = false;
+        setSaveInProgress(false);
+        setSaveFeedback((current) => current === "saving" ? null : current);
+      }
+    }
+  };
+
+  // 저장 성공과 최신 입력 일치 확인 후 보류한 이동 실행
+  const saveAndContinueNavigation = async () => {
+    const request = pendingNavigationRef.current;
+    if (!request || navigationBusy || !guardStateRef.current.canSave) return;
+    setNavigationBusy(true);
+    try {
+      const result = await handleSave();
+      if (!result.success || !result.clean || pendingNavigationRef.current?.id !== request.id) return;
+      continuePendingNavigation(request.id);
+    } finally {
+      setNavigationBusy(false);
     }
   };
 
@@ -1233,12 +1562,18 @@ function QuizScreenContent() {
       setSavedQuizId(saved.id);
       setSavedTitle(saved.title);
       setSavedSubjectId(saved.subjectId);
+      setSavedSnapshot(createQuizWorkspaceSnapshot({
+        title: saved.title,
+        subjectId: saved.subjectId,
+        quizJson: saved.quizJson,
+        answers: restoredAnswers,
+        explanationRequests: restoreExplanationRequests(parsedExam, saved.explanationRequests),
+      }));
+      setSaveFeedback(null);
       if (saved.subjectId !== null) {
         setExpandedSubjectIds((current) => new Set(current).add(saved.subjectId!));
       }
-      setDirty(false);
       setWorkspaceView("solver");
-      setSaveStatus("saved");
       notify({ type: "info", title: "불러오기 완료", message: `“${saved.title}”을 불러왔습니다.` });
       setHistoryOpen(false);
       return true;
@@ -1246,7 +1581,7 @@ function QuizScreenContent() {
       if (requestId !== detailRequest.current || requestOwnerId !== currentUserId.current) return false;
       notify({ type: "error", title: "문제 불러오기 실패", message: caught instanceof SyntaxError || caught instanceof Error && !("status" in caught)
         ? caught.message
-        : formatApiError(caught) });
+        : formatQuizError(caught) });
       return false;
     } finally {
       if (requestId === detailRequest.current) {
@@ -1266,13 +1601,13 @@ function QuizScreenContent() {
       setSavedQuizzes((current) => current.filter((quiz) => quiz.id !== quizId));
       if (savedQuizId === quizId) {
         setSavedQuizId(null);
-        setDirty(true);
-        setSaveStatus("unsaved");
+        setSavedSnapshot(null);
+        setSaveFeedback(null);
       }
       notify({ type: "success", title: "삭제 완료", message: `“${deletedTitle}”을 삭제했습니다.` });
       return true;
     } catch (caught) {
-      notify({ type: "error", title: "삭제 실패", message: formatApiError(caught) });
+      notify({ type: "error", title: "삭제 실패", message: formatQuizError(caught) });
       return false;
     } finally {
       setActionQuizId(null);
@@ -1281,12 +1616,21 @@ function QuizScreenContent() {
 
   const requestRestore = (quizId: number) => {
     if ((savedQuizId === quizId && workspaceView === "solver") || detailSelection.current === quizId) return;
+    if (registrationBusy || fileBatchBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "문제를 불러올 수 없음", message: "등록 또는 저장 요청이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
     if (!dirty) {
       void restoreQuiz(quizId);
       return;
     }
     const quiz = savedQuizzes.find((item) => item.id === quizId);
-    setConfirmation({ kind: "restore", quizId, title: quiz?.title ?? "저장된 문제" });
+    openNavigationGuard({
+      id: ++navigationSequence.current,
+      kind: "workspace",
+      href: quiz?.title ?? "저장된 문제",
+      resume: () => void restoreQuiz(quizId),
+    });
   };
 
   const requestDelete = (quizId: number) => {
@@ -1301,29 +1645,28 @@ function QuizScreenContent() {
     void loadSavedQuizzes();
   };
 
-  // 확인 종류별 기존 교체·복원·삭제 흐름 실행
+  // 등록 전 입력·풀이 초기화와 저장 문제 삭제 실행
   const confirmAction = async () => {
     if (!confirmation || confirmInFlight.current) {
       return;
     }
-    if (confirmation.kind === "replace-json") {
+    if (confirmation.kind === "reset-draft") {
       setConfirmation(null);
-      loadJson();
+      resetWorkspace();
       return;
     }
-    if (confirmation.kind === "new-quiz") {
+    if (confirmation.kind === "reset-answers") {
+      setAnswers({});
+      setExplanationRequests([]);
+      setSaveFeedback(null);
       setConfirmation(null);
-      handleReset();
-      window.requestAnimationFrame(() => jsonInputRef.current?.focus());
       return;
     }
 
     confirmInFlight.current = true;
     setConfirmBusy(true);
     const current = confirmation;
-    const succeeded = current.kind === "restore"
-      ? await restoreQuiz(current.quizId)
-      : await removeQuiz(current.quizId);
+    const succeeded = current.kind === "delete" ? await removeQuiz(current.quizId) : false;
     confirmInFlight.current = false;
     setConfirmBusy(false);
     setConfirmation(null);
@@ -1333,7 +1676,7 @@ function QuizScreenContent() {
   const cancelConfirmation = () => {
     if (confirmBusy || !confirmation) return;
     setConfirmation(null);
-    if (!isDesktop && confirmation.kind !== "replace-json") setHistoryOpen(true);
+    if (!isDesktop && confirmation.kind === "delete") setHistoryOpen(true);
   };
 
   // 과목별 다중 펼침 상태 전환
@@ -1379,7 +1722,7 @@ function QuizScreenContent() {
       }
       void loadSavedQuizzes();
     } catch (caught) {
-      setSubjectError(formatApiError(caught));
+      setSubjectError(formatQuizError(caught));
     } finally {
       setSubjectBusy(false);
     }
@@ -1401,7 +1744,7 @@ function QuizScreenContent() {
       notify({ type: "success", title: "과목 삭제 완료", message: "소속 Quiz는 저장된 퀴즈 목록으로 이동했습니다." });
       await loadSavedQuizzes();
     } catch (caught) {
-      notify({ type: "error", title: "과목 삭제 실패", message: formatApiError(caught) });
+      notify({ type: "error", title: "과목 삭제 실패", message: formatQuizError(caught) });
     } finally {
       setSubjectBusy(false);
     }
@@ -1425,7 +1768,10 @@ function QuizScreenContent() {
     setMoveBusy(true);
     try {
       const moved = await updateQuiz(moveQuiz.id, { subjectId: moveSubjectId });
-      if (savedQuizId === moved.id) setSavedSubjectId(moved.subjectId);
+      if (savedQuizId === moved.id) {
+        setSavedSubjectId(moved.subjectId);
+        setSavedSnapshot((current) => current ? { ...current, subjectId: moved.subjectId } : current);
+      }
       if (moved.subjectId !== null) {
         setExpandedSubjectIds((current) => new Set(current).add(moved.subjectId!));
       }
@@ -1433,7 +1779,7 @@ function QuizScreenContent() {
       notify({ type: "success", title: "과목 이동 완료", message: `“${moved.title}”의 과목을 변경했습니다.` });
       await loadSavedQuizzes();
     } catch (caught) {
-      notify({ type: "error", title: "과목 이동 실패", message: formatApiError(caught) });
+      notify({ type: "error", title: "과목 이동 실패", message: formatQuizError(caught) });
     } finally {
       setMoveBusy(false);
     }
@@ -1781,7 +2127,7 @@ function QuizScreenContent() {
                     <Copy aria-hidden="true" /> GPT 문제 생성 지시문 복사
                   </Button>
                   <Button variant="secondary" type="button" onClick={handleReset}>
-                    <Eraser aria-hidden="true" /> 전체 초기화
+                    <Eraser aria-hidden="true" /> {workspaceView === "solver" ? "풀이 초기화" : "입력 초기화"}
                   </Button>
                   {exam && workspaceView === "solver" ? (
                     <>
@@ -1792,6 +2138,16 @@ function QuizScreenContent() {
                       >
                         <Save aria-hidden="true" /> 저장
                       </Button>
+                      <span
+                        className={`${styles.quizSaveStatus} type-small`}
+                        data-save-status={saveStatus}
+                        role="status"
+                        aria-label="저장 상태"
+                      >
+                        {saveStatus === "saving" ? "저장 중"
+                          : saveStatus === "saved" ? "저장됨"
+                            : saveStatus === "error" ? "저장 실패" : "저장 안 됨"}
+                      </span>
                     </>
                   ) : null}
                 </div>
@@ -2036,16 +2392,18 @@ function QuizScreenContent() {
       </DialogFrame>
       <ConfirmDialog
         open={confirmation !== null}
-        title={confirmation?.kind === "delete" ? "저장된 문제 삭제" : confirmation?.kind === "new-quiz" ? "새 퀴즈" : "문제 교체"}
-        description={confirmation?.kind === "replace-json"
-          ? "저장하지 않은 변경사항을 새 JSON으로 교체할까요?"
-          : confirmation?.kind === "new-quiz"
-            ? "저장하지 않은 입력과 풀이를 지우고 새 퀴즈를 시작할까요?"
-            : confirmation?.kind === "restore"
-              ? "저장하지 않은 변경사항을 선택한 문제로 교체할까요?"
+        title={confirmation?.kind === "delete" ? "저장된 문제 삭제"
+          : confirmation?.kind === "reset-answers" ? "풀이 초기화"
+            : confirmation?.kind === "reset-draft" ? "입력 초기화" : "Quiz 확인"}
+        description={confirmation?.kind === "reset-answers"
+            ? "현재 Quiz의 모든 답안과 설명 요청을 지울까요? Quiz 원본과 저장된 퀴즈는 유지됩니다."
+            : confirmation?.kind === "reset-draft"
+              ? "미등록 JSON 입력과 첨부 파일을 지울까요? 이미 저장된 Quiz는 삭제되지 않습니다."
               : "저장된 문제를 삭제할까요?"}
-        detail={confirmation && (confirmation.kind === "restore" || confirmation.kind === "delete") ? confirmation.title : undefined}
-        confirmLabel={confirmation?.kind === "delete" ? "삭제" : confirmation?.kind === "new-quiz" ? "새 퀴즈 시작" : "교체"}
+        detail={confirmation?.kind === "delete" ? confirmation.title : undefined}
+        confirmLabel={confirmation?.kind === "delete" ? "삭제"
+          : confirmation?.kind === "reset-answers" ? "풀이 초기화"
+            : confirmation?.kind === "reset-draft" ? "입력 초기화" : "확인"}
         danger={confirmation?.kind === "delete"}
         busy={confirmBusy}
         onCancel={cancelConfirmation}
@@ -2061,6 +2419,41 @@ function QuizScreenContent() {
         busy={subjectBusy}
         onCancel={() => setSubjectToDelete(null)}
         onConfirm={removeSubject}
+      />
+      <DialogFrame
+        open={pendingNavigation !== null}
+        compact
+        title="저장하지 않은 변경사항이 있습니다"
+        description={!guardState.canDiscard
+          ? "등록 또는 저장 요청이 진행 중입니다. 응답 확인 후 이동을 선택할 수 있습니다."
+          : guardState.hasDraft
+            ? `다음 작성 내용이 있습니다: ${navigationDraftDescription}. 답안 저장에는 포함되지 않으며 이동하면 해당 내용이 폐기됩니다.`
+            : guardState.shouldWarn
+              ? `저장되지 않은 항목: ${navigationChangeDescription || "Quiz 변경사항"}.`
+              : "현재 변경사항이 저장되었습니다. 보류한 이동을 계속할까요?"}
+        onClose={navigationBusy ? () => undefined : cancelPendingNavigation}
+        closeOnBackdrop={!navigationBusy}
+        closeOnEscape={!navigationBusy}
+        footer={(
+          <>
+            <Button variant="secondary" type="button" disabled={navigationBusy} onClick={cancelPendingNavigation}>취소</Button>
+            {guardState.canDiscard ? (
+              <Button
+                variant={guardState.dirty ? "danger" : "primary"}
+                type="button"
+                disabled={navigationBusy}
+                onClick={() => pendingNavigation && continuePendingNavigation(pendingNavigation.id)}
+              >
+                {guardState.dirty ? "저장하지 않고 이동" : "이동"}
+              </Button>
+            ) : null}
+            {guardState.canSave ? (
+              <Button type="button" busy={navigationBusy} onClick={() => void saveAndContinueNavigation()}>
+                저장 후 이동
+              </Button>
+            ) : null}
+          </>
+        )}
       />
     </main>
   );

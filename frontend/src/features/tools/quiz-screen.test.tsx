@@ -14,7 +14,12 @@ const mocks = vi.hoisted(() => ({
   deleteQuizSubject: vi.fn(),
   getQuizSubjects: vi.fn(),
   updateQuizSubject: vi.fn(),
+  routerPush: vi.fn(),
   userId: 7,
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
 }));
 
 vi.mock("./tools-shell", () => ({
@@ -55,6 +60,7 @@ const savedQuiz: SavedQuiz = {
   responseJson: { 0: ["2"], 1: ["1", "3"], 2: "5", 3: "서술 복원" },
   explanationRequests: [],
 };
+let originalNavigationDescriptor: PropertyDescriptor | undefined;
 
 function loadJson(value = examJson) {
   fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value } });
@@ -78,6 +84,39 @@ function saveQuiz() {
 function selectOption(label: string, option: string) {
   fireEvent.click(screen.getByRole("combobox", { name: label }));
   fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
+function dispatchRouteClick(href = "/tools/links") {
+  const link = document.createElement("a");
+  link.href = href;
+  document.body.appendChild(link);
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+  act(() => link.dispatchEvent(event));
+  link.remove();
+  return event;
+}
+
+function createNavigationApi() {
+  const navigation = new EventTarget() as EventTarget & { finished?: Promise<void>; interceptedError?: unknown; interceptCalled?: boolean };
+  originalNavigationDescriptor = Object.getOwnPropertyDescriptor(window, "navigation");
+  Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
+  return navigation;
+}
+
+function dispatchHistoryNavigation(navigation: EventTarget & { finished?: Promise<void>; interceptedError?: unknown; interceptCalled?: boolean }, url = new URL("/tools/links", window.location.href).href) {
+  const event = Object.assign(new Event("navigate", { cancelable: true }), {
+    canIntercept: true,
+    navigationType: "traverse",
+    destination: { url, key: "quiz-history-entry" },
+    intercept: ({ handler }: { handler: () => Promise<void> }) => {
+      navigation.interceptCalled = true;
+      navigation.finished = handler().catch((error: unknown) => {
+        navigation.interceptedError = error;
+      });
+    },
+  });
+  act(() => navigation.dispatchEvent(event));
+  return navigation;
 }
 
 function setQuizViewport(viewport: "desktop" | "tablet" | "mobile") {
@@ -107,10 +146,14 @@ describe("Quiz 저장 Workspace", () => {
     mocks.createQuizSubject.mockReset().mockResolvedValue(subject);
     mocks.updateQuizSubject.mockReset().mockResolvedValue(subject);
     mocks.deleteQuizSubject.mockReset().mockResolvedValue(undefined);
+    mocks.routerPush.mockReset();
   });
 
   afterEach(() => {
     cleanup();
+    if (originalNavigationDescriptor) Object.defineProperty(window, "navigation", originalNavigationDescriptor);
+    else delete (window as Window & { navigation?: EventTarget }).navigation;
+    originalNavigationDescriptor = undefined;
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -211,7 +254,7 @@ describe("Quiz 저장 Workspace", () => {
     const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
     await waitFor(() => expect(within(fileList).getByText("퀴즈 등록 완료")).toBeInTheDocument());
     expect(within(fileList).getByText("broken.json — questions 배열이 필요합니다.")).toBeInTheDocument();
-    expect(within(fileList).getByText("retry.json — 요청값을 확인하세요. (추적 ID: invalid-trace)")).toBeInTheDocument();
+    expect(within(fileList).getByText("retry.json — Quiz JSON 구조 또는 입력값을 확인해 주세요. (추적 ID: invalid-trace)")).toBeInTheDocument();
     expect(within(fileList).getByText("encoding.json — UTF-8 인코딩 파일만 등록할 수 있습니다.")).toBeInTheDocument();
     expect(mocks.createQuiz).toHaveBeenCalledTimes(2);
     expect(mocks.createQuiz).toHaveBeenCalledWith({
@@ -618,14 +661,16 @@ describe("Quiz 저장 Workspace", () => {
     expect(within(question).getByText("결과를 고르세요.")).toBeInTheDocument();
   });
 
-  it("성공 알림은 10초 후 퇴장한다", () => {
+  it("Quiz 성공 알림은 2초 후 퇴장한다", () => {
     vi.useFakeTimers();
     render(<QuizScreen />);
     loadJson();
 
-    expect(screen.getByRole("status")).toHaveTextContent("문제 불러오기 완료");
-    act(() => vi.advanceTimersByTime(9_999));
-    expect(screen.getByRole("status")).toHaveTextContent("문제를 정상적으로 불러왔습니다.");
+    const notification = screen.getAllByRole("status").find((element) => element.textContent?.includes("문제 불러오기 완료"));
+    if (!notification) throw new Error("Quiz 알림 상태 영역을 찾을 수 없습니다.");
+    expect(notification).toHaveTextContent("문제 불러오기 완료");
+    act(() => vi.advanceTimersByTime(1_999));
+    expect(notification).toHaveTextContent("문제를 정상적으로 불러왔습니다.");
     act(() => vi.advanceTimersByTime(1));
     act(() => vi.advanceTimersByTime(181));
     expect(screen.queryByText("문제 불러오기 완료")).not.toBeInTheDocument();
@@ -641,14 +686,14 @@ describe("Quiz 저장 Workspace", () => {
     expect(screen.queryByText("문제 불러오기 완료")).not.toBeInTheDocument();
   });
 
-  it("오류 알림은 30초 동안 유지한다", () => {
+  it("Quiz 일반 오류 알림은 5초 동안 유지한다", () => {
     vi.useFakeTimers();
     render(<QuizScreen />);
     fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: "{" } });
     fireEvent.click(screen.getByRole("button", { name: "문제 불러오기" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("문제 불러오기 실패");
-    act(() => vi.advanceTimersByTime(29_999));
+    act(() => vi.advanceTimersByTime(4_999));
     expect(screen.getByRole("alert")).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(181));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -673,7 +718,8 @@ describe("Quiz 저장 Workspace", () => {
     render(<QuizScreen />);
     loadJson();
 
-    const notification = screen.getByRole("status");
+    const notification = screen.getAllByRole("status").find((element) => element.textContent?.includes("문제 불러오기 완료"));
+    if (!notification) throw new Error("Quiz 알림 상태 영역을 찾을 수 없습니다.");
     expect(notification).toHaveTextContent("문제 불러오기 완료");
     expect(notification).toHaveTextContent("문제를 정상적으로 불러왔습니다.");
     expect(notification.querySelector('div[aria-hidden="true"]')).not.toBeNull();
@@ -705,9 +751,15 @@ describe("Quiz 저장 Workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "GPT 문제 생성 지시문 복사" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("출력은 반드시 JSON만 하고")));
 
-    fireEvent.click(screen.getByRole("button", { name: "전체 초기화" }));
-    expect(screen.getByLabelText("문제 JSON")).toHaveValue("");
-    expect(screen.queryByRole("heading", { name: "Question List" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "풀이 초기화" }));
+    const resetDialog = screen.getByRole("dialog", { name: "풀이 초기화" });
+    fireEvent.click(within(resetDialog).getByRole("button", { name: "취소" }));
+    expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "풀이 초기화" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "풀이 초기화" })).getByRole("button", { name: "풀이 초기화" }));
+    expect(screen.getByLabelText("문제 JSON")).toHaveValue(examJson);
+    expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("");
   });
 
   it("새 JSON을 미저장 상태로 열고 POST 이후 답안 변경·PATCH 상태를 갱신", async () => {
@@ -729,7 +781,149 @@ describe("Quiz 저장 Workspace", () => {
     fireEvent.change(screen.getByLabelText("저장 제목"), { target: { value: "수정 제목" } });
     saveQuiz();
     await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledWith(11, expect.objectContaining({ title: "수정 제목" })));
+    expect(mocks.updateQuiz.mock.calls[0][1]).not.toHaveProperty("quizJson");
     expect(screen.getAllByText("저장 완료")).not.toHaveLength(0);
+  });
+
+  it("기존 답안 Snapshot은 값 변경 후 원복하면 Clean으로 돌아옴", async () => {
+    render(<QuizScreen />);
+    const sidebar = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(sidebar).getByText("저장된 자바").closest("button")!);
+    await waitFor(() => expect(screen.getByLabelText("단답형 답안")).toHaveValue("5"));
+
+    const answer = screen.getByLabelText("단답형 답안");
+    fireEvent.change(answer, { target: { value: "임시 답" } });
+    fireEvent.change(answer, { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: /^전체 퀴즈/ }));
+    expect(screen.getByText("현재 선택한 Quiz 풀이를 이어갈 수 있습니다.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "저장된 자바 열기" }));
+    fireEvent.change(await screen.findByLabelText("단답형 답안"), { target: { value: "수정 답" } });
+    fireEvent.click(screen.getByRole("button", { name: /^전체 퀴즈/ }));
+    expect(screen.getByText("저장하지 않은 풀이 변경사항이 있습니다.")).toBeInTheDocument();
+  });
+
+  it("저장 중 편집된 답안은 제출 Snapshot에 섞지 않고 Dirty 상태로 보존", async () => {
+    let resolveUpdate: ((quiz: SavedQuiz) => void) | undefined;
+    mocks.updateQuiz.mockImplementation(() => new Promise<SavedQuiz>((resolve) => { resolveUpdate = resolve; }));
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await screen.findByText("불러오기 완료");
+    const answer = screen.getByLabelText("단답형 답안");
+    fireEvent.change(answer, { target: { value: "제출한 답" } });
+    saveQuiz();
+
+    await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledOnce());
+    fireEvent.change(answer, { target: { value: "요청 중 추가 입력" } });
+    await act(async () => resolveUpdate?.({ ...savedQuiz, responseJson: { 2: "제출한 답" } }));
+
+    expect(answer).toHaveValue("요청 중 추가 입력");
+    expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장 안 됨");
+    expect(mocks.updateQuiz).toHaveBeenCalledWith(11, expect.objectContaining({
+      responseJson: expect.objectContaining({ 2: "제출한 답" }),
+    }));
+  });
+
+  it("Dirty 상태의 내부 경로 이동을 보류하고 취소 또는 폐기를 명시적으로 선택", () => {
+    render(<QuizScreen />);
+    loadJson();
+    fireEvent.change(screen.getByLabelText("단답형 답안"), { target: { value: "미저장 답" } });
+
+    const firstAttempt = dispatchRouteClick();
+    expect(firstAttempt.defaultPrevented).toBe(true);
+    const dialog = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    expect(within(dialog).getByText("저장되지 않은 항목: 새 Quiz 및 답안·설명 요청.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("미저장 답");
+
+    const secondAttempt = dispatchRouteClick();
+    expect(secondAttempt.defaultPrevented).toBe(true);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" }))
+      .getByRole("button", { name: "저장하지 않고 이동" }));
+    expect(mocks.routerPush).toHaveBeenCalledWith("/tools/links");
+    expect(mocks.createQuiz).not.toHaveBeenCalled();
+  });
+
+  it("답안만 Dirty인 경우 서버 저장에 성공한 뒤 보류된 내부 경로로 이동", async () => {
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await screen.findByText("불러오기 완료");
+    fireEvent.change(screen.getByLabelText("단답형 답안"), { target: { value: "저장 후 이동 답" } });
+
+    expect(dispatchRouteClick().defaultPrevented).toBe(true);
+    const dialog = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "저장 후 이동" }));
+
+    await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledWith(11, expect.objectContaining({
+      responseJson: expect.objectContaining({ 2: "저장 후 이동 답" }),
+    })));
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/tools/links"));
+    expect(mocks.updateQuiz.mock.calls[0][1]).not.toHaveProperty("quizJson");
+  });
+
+  it("저장 후 이동 저장 실패는 현재 입력과 보류 화면을 유지", async () => {
+    mocks.updateQuiz.mockRejectedValueOnce(new ApiError(503, {
+      code: "COMMON_SERVICE_UNAVAILABLE", message: "답안 저장 실패", traceId: "guard-save-trace", fieldErrors: [],
+    }));
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await screen.findByText("불러오기 완료");
+    const answer = screen.getByLabelText("단답형 답안");
+    fireEvent.change(answer, { target: { value: "실패 시 유지 답" } });
+    dispatchRouteClick();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" }))
+      .getByRole("button", { name: "저장 후 이동" }));
+
+    await waitFor(() => expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장 실패"));
+    expect(screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" })).toBeInTheDocument();
+    expect(answer).toHaveValue("실패 시 유지 답");
+    expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장 실패");
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+  });
+
+  it("등록 전 JSON Draft는 답안 저장으로 이동하지 않고 입력 폐기만 별도로 안내", () => {
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: examJson } });
+
+    expect(dispatchRouteClick().defaultPrevented).toBe(true);
+    const dialog = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    expect(within(dialog).getByText(/등록 전 JSON 입력.*이동하면 해당 내용이 폐기/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "저장 후 이동" })).not.toBeInTheDocument();
+    expect(mocks.createQuiz).not.toHaveBeenCalled();
+  });
+
+  it("뒤로가기·앞으로가기 이탈을 탐색 API에서 보류하고 취소 선택 시 현재 화면을 유지", async () => {
+    const navigationApi = createNavigationApi();
+    render(<QuizScreen />);
+    loadJson();
+    fireEvent.change(screen.getByLabelText("단답형 답안"), { target: { value: "미저장 답" } });
+
+    const navigation = dispatchHistoryNavigation(navigationApi);
+    expect(navigation.interceptCalled).toBe(true);
+    const dialog = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+    await navigation.finished;
+    expect(navigation.interceptedError).toMatchObject({ name: "AbortError" });
+    expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("미저장 답");
+  });
+
+  it("새로고침·탭 종료는 변경 중에만 브라우저 기본 경고를 요청", () => {
+    render(<QuizScreen />);
+    const cleanEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(cleanEvent);
+    expect(cleanEvent.defaultPrevented).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: examJson } });
+    const dirtyEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirtyEvent);
+    expect(dirtyEvent.defaultPrevented).toBe(true);
   });
 
   it("설명 Flag는 답안과 독립 갱신되고 풀이 저장 요청에 포함", async () => {
@@ -754,8 +948,15 @@ describe("Quiz 저장 Workspace", () => {
     await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledWith(expect.objectContaining({ explanationRequests: [1] })));
     expect(screen.queryByRole("button", { name: "문항 1로 이동" })).toHaveTextContent("Flag");
 
-    fireEvent.click(screen.getByRole("button", { name: "전체 초기화" }));
+    fireEvent.click(screen.getByRole("button", { name: "풀이 초기화" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "풀이 초기화" })).getByRole("button", { name: "풀이 초기화" }));
     expect(screen.queryByRole("button", { name: "설명 요청 해제" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
+    saveQuiz();
+    await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledWith(11, expect.objectContaining({
+      responseJson: {},
+      explanationRequests: [],
+    })));
   });
 
   it("저장된 설명 Flag를 복원하고 Mobile Drawer에서 같은 실시간 답안을 보여줌", async () => {
@@ -816,7 +1017,7 @@ describe("Quiz 저장 Workspace", () => {
     loadJson();
     let dialog = await screen.findByRole("complementary", { name: "저장된 문제" });
     fireEvent.click(within(dialog).getByText("저장된 자바").closest("button")!);
-    let confirm = screen.getByRole("dialog", { name: "문제 교체" });
+    let confirm = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
     fireEvent.click(within(confirm).getByRole("button", { name: "취소" }));
     expect(mocks.getQuiz).not.toHaveBeenCalled();
     expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
@@ -824,8 +1025,8 @@ describe("Quiz 저장 Workspace", () => {
     mocks.getQuiz.mockResolvedValueOnce({ ...savedQuiz, quizJson: { questions: [] } });
     dialog = screen.getByRole("complementary", { name: "저장된 문제" });
     fireEvent.click(within(dialog).getByText("저장된 자바").closest("button")!);
-    confirm = screen.getByRole("dialog", { name: "문제 교체" });
-    fireEvent.click(within(confirm).getByRole("button", { name: "교체" }));
+    confirm = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "저장하지 않고 이동" }));
     dialog = await screen.findByRole("complementary", { name: "저장된 문제" });
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("questions 배열이 필요합니다."));
     expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
@@ -834,26 +1035,26 @@ describe("Quiz 저장 Workspace", () => {
       code: "COMMON_SERVICE_UNAVAILABLE", message: "상세 조회 실패", traceId: "detail-trace", fieldErrors: [],
     }));
     fireEvent.click(within(dialog).getByText("저장된 자바").closest("button")!);
-    confirm = screen.getByRole("dialog", { name: "문제 교체" });
-    fireEvent.click(within(confirm).getByRole("button", { name: "교체" }));
+    confirm = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "저장하지 않고 이동" }));
     dialog = await screen.findByRole("complementary", { name: "저장된 문제" });
     await waitFor(() => expect(screen.getAllByRole("alert").at(-1)).toHaveTextContent("상세 조회 실패 (추적 ID: detail-trace)"));
     expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
   });
 
-  it("미저장 문제를 새 JSON으로 교체하기 전에 사이트 확인 Dialog를 사용", () => {
+  it("미저장 문제를 새 JSON으로 교체하기 전에 통합 이탈 확인 Dialog를 사용", () => {
     render(<QuizScreen />);
     loadJson();
     fireEvent.change(screen.getByLabelText("문제 JSON"), { target: { value: JSON.stringify({ ...examData, title: "교체 문제" }) } });
     fireEvent.click(screen.getByRole("button", { name: "문제 불러오기" }));
 
-    const confirm = screen.getByRole("dialog", { name: "문제 교체" });
-    expect(within(confirm).getByText("저장하지 않은 변경사항을 새 JSON으로 교체할까요?")).toBeInTheDocument();
+    const confirm = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    expect(within(confirm).getByText(/Quiz JSON 수정 초안.*답안 저장에는 포함되지 않으며 이동하면 해당 내용이 폐기/)).toBeInTheDocument();
     fireEvent.click(within(confirm).getByRole("button", { name: "취소" }));
     expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "문제 불러오기" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "문제 교체" })).getByRole("button", { name: "교체" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" })).getByRole("button", { name: "저장하지 않고 이동" }));
     expect(screen.getByRole("heading", { name: "교체 문제" })).toBeInTheDocument();
   });
 
@@ -942,7 +1143,7 @@ describe("Quiz 저장 Workspace", () => {
     render(<QuizScreen />);
     loadJson();
     saveQuiz();
-    await waitFor(() => expect(screen.getByText("저장 실패")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장 실패"));
     expect(screen.getByRole("alert")).toHaveTextContent("저장 서비스를 사용할 수 없습니다. (추적 ID: quiz-trace)");
     expect(screen.getByRole("heading", { name: "자바 기초" })).toBeInTheDocument();
   });

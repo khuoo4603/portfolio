@@ -3,10 +3,10 @@ import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NotificationProvider, useNotification } from "./notification-provider";
 
-function NotificationTrigger({ type = "success", title = "저장 완료", message = "변경사항을 저장했습니다." }: { type?: "success" | "info" | "error"; title?: string; message?: string }) {
+function NotificationTrigger({ type = "success", title = "저장 완료", message = "변경사항을 저장했습니다.", critical = false }: { type?: "success" | "info" | "warning" | "error"; title?: string; message?: string; critical?: boolean }) {
   const { notify } = useNotification();
 
-  return <button type="button" onClick={() => notify({ type, title, message })}>알림 추가</button>;
+  return <button type="button" onClick={() => notify({ type, title, message, critical })}>알림 추가</button>;
 }
 
 describe("NotificationProvider", () => {
@@ -109,5 +109,36 @@ describe("NotificationProvider", () => {
     unmount();
 
     expect(clearTimer).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["success", 2_000],
+    ["info", 3_000],
+    ["warning", 4_000],
+    ["error", 5_000],
+  ] as const)("Quiz %s 알림을 승인 시간 뒤에 제거", (type, duration) => {
+    vi.useFakeTimers();
+    render(<NotificationProvider variant="quiz"><NotificationTrigger type={type} /></NotificationProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "알림 추가" }));
+
+    const role = type === "error" ? "alert" : "status";
+    expect(screen.getByRole(role)).toBeInTheDocument();
+    expect(document.querySelector('[data-presentation="quiz"]')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(duration - 1));
+    expect(screen.getByRole(role)).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(181));
+    expect(screen.queryByRole(role)).toBeNull();
+  });
+
+  it("Quiz 중요 오류는 자동 종료되지 않고 직접 닫기만 허용", () => {
+    vi.useFakeTimers();
+    render(<NotificationProvider variant="quiz"><NotificationTrigger type="error" critical title="저장 여부 확인 필요" /></NotificationProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "알림 추가" }));
+
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("저장 여부 확인 필요");
+    fireEvent.click(screen.getByRole("button", { name: "저장 여부 확인 필요 알림 닫기" }));
+    act(() => vi.advanceTimersByTime(180));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

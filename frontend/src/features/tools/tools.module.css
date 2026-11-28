@@ -2120,6 +2120,23 @@
   margin-top: var(--space-16);
 }
 
+.quizSaveStatus {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+
+.quizSaveStatus[data-save-status="saved"] {
+  color: var(--status-success);
+}
+
+.quizSaveStatus[data-save-status="error"] {
+  color: var(--status-error);
+}
+
+.quizSaveStatus[data-save-status="saving"] {
+  color: var(--status-warning);
+}
+
 .quizWorkspace {
   display: grid;
   grid-template-columns: 1fr;
@@ -2958,6 +2975,11 @@
 
   .actionBar > button {
     width: 100%;
+  }
+
+  .quizSaveStatus {
+    width: 100%;
+    margin-inline-start: 0;
   }
 
   .textArea {
