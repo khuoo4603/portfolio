@@ -39,7 +39,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // Account Credential과 USER Session 인증 흐름 통합 검증
-@SpringBootTest
+@SpringBootTest(properties = {
+        "mapinboot.enabled=true",
+        "mapinboot.web.enabled=true",
+        "mapinboot.web.auth-mode=PASSWORD",
+        "mapinboot.web.login.password=sdk-test-password"
+})
 @AutoConfigureMockMvc
 @Import(TestApiConfig.class)
 class AuthenticationIntegrationTests extends PostgresIntegrationTest {
@@ -283,6 +288,55 @@ class AuthenticationIntegrationTests extends PostgresIntegrationTest {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spring_session", Integer.class)).isZero();
         mockMvc.perform(get("/api/v1/auth/me").cookie(sessionCookie))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // SDK Session ID 교체와 로그아웃 후 포트폴리오 인증 유지 검증
+    @Test
+    void mapInBootLoginAndLogoutKeepPortfolioAuthentication() throws Exception {
+        insertAccount("sdk-session@example.com", "사용자", PASSWORD, "USER", true);
+        MvcResult portfolioLogin = login("sdk-session@example.com", PASSWORD, false, "198.51.100.52")
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie portfolioSession = portfolioLogin.getResponse().getCookie("PORTFOLIO_SESSION");
+        assertThat(portfolioSession).isNotNull();
+
+        MvcResult initialAuthStatus = mockMvc.perform(get("/mapinboot/api/auth/status").cookie(portfolioSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated").value(false))
+                .andReturn();
+        String initialCsrfToken = com.jayway.jsonpath.JsonPath.read(
+                initialAuthStatus.getResponse().getContentAsString(), "$.csrfToken");
+        MvcResult sdkLogin = mockMvc.perform(post("/mapinboot/api/auth/login").cookie(portfolioSession)
+                        .header("X-MapInBoot-CSRF", initialCsrfToken)
+                        .contentType("application/json")
+                        .content("{\"password\":\"sdk-test-password\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie authenticatedSession = sdkLogin.getResponse().getCookie("PORTFOLIO_SESSION");
+
+        assertThat(authenticatedSession).isNotNull();
+        assertThat(authenticatedSession.getValue()).isNotEqualTo(portfolioSession.getValue());
+        mockMvc.perform(get("/api/v1/auth/me").cookie(authenticatedSession))
+                .andExpect(status().isOk());
+
+        MvcResult authenticatedStatus = mockMvc.perform(get("/mapinboot/api/auth/status")
+                        .cookie(authenticatedSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated").value(true))
+                .andReturn();
+        String authenticatedCsrfToken = com.jayway.jsonpath.JsonPath.read(
+                authenticatedStatus.getResponse().getContentAsString(), "$.csrfToken");
+        mockMvc.perform(post("/mapinboot/api/auth/logout").cookie(authenticatedSession)
+                        .header("X-MapInBoot-CSRF", authenticatedCsrfToken))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/v1/auth/me").cookie(authenticatedSession))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/mapinboot/api/auth/status").cookie(authenticatedSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated").value(false));
+        mockMvc.perform(post("/api/v1/auth/logout").cookie(authenticatedSession).with(csrf()))
+                .andExpect(status().isNoContent());
     }
 
     // 로그인 Validation·CSRF와 ADMIN_LOGIN Challenge Session 미생성 검증

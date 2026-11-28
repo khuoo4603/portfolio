@@ -1,5 +1,6 @@
 package com.khuoo.portfolio.common.config;
 
+import com.mapinboot.starter.web.access.WebAccessGuard;
 import com.khuoo.portfolio.common.security.RestAccessDeniedHandler;
 import com.khuoo.portfolio.common.security.RestAuthenticationEntryPoint;
 import com.khuoo.portfolio.authentication.security.SessionExpirationFilter;
@@ -8,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -38,19 +40,26 @@ public class SecurityConfig {
     private final SessionExpirationFilter sessionExpirationFilter;
     private final boolean swaggerEnabled;
     private final boolean swaggerPublicAccess;
+    private final boolean mapInBootPasswordEnabled;
 
     public SecurityConfig(
             RestAuthenticationEntryPoint authenticationEntryPoint,
             RestAccessDeniedHandler accessDeniedHandler,
             SessionExpirationFilter sessionExpirationFilter,
             @Value("${portfolio.swagger.enabled:false}") boolean swaggerEnabled,
-            @Value("${portfolio.swagger.public-access:false}") boolean swaggerPublicAccess
+            @Value("${portfolio.swagger.public-access:false}") boolean swaggerPublicAccess,
+            @Value("${mapinboot.enabled:false}") boolean mapInBootEnabled,
+            @Value("${mapinboot.web.enabled:false}") boolean mapInBootWebEnabled,
+            @Value("${mapinboot.web.auth-mode:NONE}") String mapInBootAuthMode
     ) {
         this.authenticationEntryPoint = authenticationEntryPoint;
         this.accessDeniedHandler = accessDeniedHandler;
         this.sessionExpirationFilter = sessionExpirationFilter;
         this.swaggerEnabled = swaggerEnabled;
         this.swaggerPublicAccess = swaggerPublicAccess;
+        this.mapInBootPasswordEnabled = mapInBootEnabled
+                && mapInBootWebEnabled
+                && "PASSWORD".equals(mapInBootAuthMode);
     }
 
     // API 영역별 인증과 CSRF 정책 구성
@@ -70,10 +79,15 @@ public class SecurityConfig {
                 .securityContext(security -> security
                         .securityContextRepository(securityContextRepository)
                         .requireExplicitSave(true))
-                .csrf(csrf -> csrf
-                        .csrfTokenRepository(csrfRepository)
-                        .csrfTokenRequestHandler(csrfRequestHandler)
-                        .ignoringRequestMatchers("/internal/v1/**"))
+                .csrf(csrf -> {
+                    csrf
+                            .csrfTokenRepository(csrfRepository)
+                            .csrfTokenRequestHandler(csrfRequestHandler)
+                            .ignoringRequestMatchers("/internal/v1/**");
+                    if (mapInBootPasswordEnabled) {
+                        csrf.ignoringRequestMatchers(WebAccessGuard::isAuthPostRequest);
+                    }
+                })
                 .exceptionHandling(exception -> exception
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))
@@ -89,6 +103,15 @@ public class SecurityConfig {
                             .requestMatchers("/internal/v1/**").permitAll()
                             // 비노출 Actuator 경로의 404 유지
                             .requestMatchers("/actuator/**").permitAll();
+
+                    if (mapInBootPasswordEnabled) {
+                        authorize
+                                .requestMatchers(HttpMethod.GET, WebAccessGuard.publicUiPaths()).permitAll()
+                                .requestMatchers(HttpMethod.GET, WebAccessGuard.authUiPaths()).permitAll()
+                                .requestMatchers(HttpMethod.GET, WebAccessGuard.authStatusPaths()).permitAll()
+                                .requestMatchers(HttpMethod.GET, WebAccessGuard.previewApiPaths()).permitAll()
+                                .requestMatchers(HttpMethod.POST, WebAccessGuard.authPostPaths()).permitAll();
+                    }
 
                     if (!swaggerEnabled || swaggerPublicAccess) {
                         authorize.requestMatchers(SWAGGER_PATHS).permitAll();

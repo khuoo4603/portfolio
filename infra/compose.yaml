@@ -86,6 +86,8 @@ services:
     image: ${BACKEND_IMAGE:?BACKEND_IMAGE is required}:${BACKEND_IMAGE_TAG:?BACKEND_IMAGE_TAG is required}
     environment:
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      MAPINBOOT_ENABLED: "false"
+      MAPINBOOT_WEB_ENABLED: "false"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?POSTGRES_USER is required}
       SPRING_MAIN_WEB_APPLICATION_TYPE: none

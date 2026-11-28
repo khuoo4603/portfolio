@@ -127,6 +127,7 @@ jobs:
           POSTGRES_DB: ${{ vars.POSTGRES_DB }}
           POSTGRES_USER: ${{ vars.POSTGRES_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          MAPINBOOT_PASSWORD: ${{ needs.target.outputs.target_env == 'dev' && secrets.MAPINBOOT_PASSWORD || '' }}
           MAIL_HOST: ${{ vars.MAIL_HOST }}
           MAIL_PORT: ${{ vars.MAIL_PORT }}
           MAIL_USERNAME: ${{ vars.MAIL_USERNAME }}
@@ -165,6 +166,9 @@ jobs:
           append_env POSTGRES_DB "$POSTGRES_DB"
           append_env POSTGRES_USER "$POSTGRES_USER"
           append_env DB_PASSWORD "$DB_PASSWORD"
+          if [[ "$TARGET_ENV" == "dev" ]]; then
+            append_env MAPINBOOT_PASSWORD "$MAPINBOOT_PASSWORD"
+          fi
           append_env MAIL_HOST "${MAIL_HOST:-smtp.gmail.com}"
           append_env MAIL_PORT "${MAIL_PORT:-587}"
           append_env MAIL_USERNAME "$MAIL_USERNAME"
