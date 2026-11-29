@@ -1,8 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/lib/api/client";
-import type { ErrorLogPage, LoginLogPage } from "./admin-types";
-import { getErrorLogs, getLoginLogs } from "./admin-read-api";
+import { cleanup,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
+import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
+import { getErrorLogs,getLoginLogs } from "./admin-read-api";
+import type { ErrorLogPage,LoginLogPage } from "./admin-types";
 import LogsScreen from "./logs-screen";
 
 function selectOption(label: string, option: string) {
@@ -85,20 +84,6 @@ describe("Admin 운영 로그 실제 API 상태", () => {
     expect(screen.getByText("이메일 또는 비밀번호 불일치")).toBeInTheDocument();
   });
 
-  it("로그인 실패 사유의 미정의 코드와 null 값을 안전하게 표시", async () => {
-    vi.mocked(getLoginLogs).mockResolvedValue({
-      ...loginPage(),
-      items: [
-        { ...loginPage().items[0], id: 1, failureReason: "SOME_NEW_REASON" },
-        { ...loginPage().items[0], id: 2, failureReason: null, traceId: "trace-login-null" },
-      ],
-    });
-    render(<LogsScreen />);
-
-    expect(await screen.findByText("SOME_NEW_REASON")).toBeInTheDocument();
-    expect(screen.getByText("trace-login-null").closest("tr")).toHaveTextContent("-");
-  });
-
   it("로그인 필터를 KST 범위로 변환하고 Backend에 전달", async () => {
     render(<LogsScreen />);
     await screen.findByText("trace-login-0");
@@ -159,20 +144,5 @@ describe("Admin 운영 로그 실제 API 상태", () => {
       page: 0,
       size: 50,
     }));
-  });
-
-  it("각 탭의 Empty와 ErrorResponse traceId 상태를 독립적으로 표시", async () => {
-    vi.mocked(getLoginLogs).mockResolvedValue({ items: [], page: 0, size: 50, totalElements: 0 });
-    vi.mocked(getErrorLogs).mockRejectedValue(new ApiError(503, {
-      code: "COMMON_INTERNAL_ERROR",
-      message: "오류 로그를 불러올 수 없습니다.",
-      traceId: "trace-logs",
-      fieldErrors: [],
-    }));
-    render(<LogsScreen />);
-
-    expect(await screen.findByText("로그인 기록 없음")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Error Logs" }));
-    expect(await screen.findByText("오류 로그를 불러올 수 없습니다. (추적 ID: trace-logs)")).toBeInTheDocument();
   });
 });

@@ -12,6 +12,8 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -43,6 +45,11 @@ class SecurityIntegrationTests extends PostgresIntegrationTest {
     @Autowired
     private UserDetailsService userDetailsService;
 
+    @DynamicPropertySource
+    static void mapInBootProperties(DynamicPropertyRegistry registry) {
+        registry.add("mapinboot.web.login.password", () -> "sdk-test-password");
+    }
+
     // Public·Tools·Admin Role 접근 정책 검증
     @Test
     void apiAccessPolicyMatchesRoles() throws Exception {
@@ -70,6 +77,77 @@ class SecurityIntegrationTests extends PostgresIntegrationTest {
         mockMvc.perform(get("/api/v1/admin/test").with(user("admin")
                         .roles(PortfolioEnums.AccountRole.ADMIN.name())))
                 .andExpect(status().isOk());
+    }
+
+    // Map in Boot PASSWORD 인증과 SDK 전용 CSRF·세션 경계 검증
+    @Test
+    void mapInBootPasswordAuthenticationUsesSdkSession() throws Exception {
+        mockMvc.perform(get("/mapinboot/"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        MvcResult authStatus = mockMvc.perform(get("/mapinboot/api/auth/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("PASSWORD"))
+                .andExpect(jsonPath("$.authenticated").value(false))
+                .andExpect(jsonPath("$.csrfToken").isNotEmpty())
+                .andReturn();
+        Cookie sessionCookie = authStatus.getResponse().getCookie("PORTFOLIO_SESSION");
+        assertThat(sessionCookie).isNotNull();
+
+        mockMvc.perform(get("/mapinboot/api/snapshot").cookie(sessionCookie))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/mapinboot/api/status").cookie(sessionCookie))
+                .andExpect(status().isUnauthorized());
+        MvcResult invalidCsrfStatus = mockMvc.perform(get("/mapinboot/api/auth/status"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie invalidCsrfSessionCookie = invalidCsrfStatus.getResponse().getCookie("PORTFOLIO_SESSION");
+        mockMvc.perform(post("/mapinboot/api/auth/login").cookie(invalidCsrfSessionCookie)
+                        .header("X-MapInBoot-CSRF", "invalid")
+                        .contentType("application/json")
+                        .content("{\"password\":\"sdk-test-password\"}"))
+                .andExpect(status().isForbidden());
+        String csrfToken = com.jayway.jsonpath.JsonPath.read(
+                authStatus.getResponse().getContentAsString(), "$.csrfToken");
+        mockMvc.perform(post("/mapinboot/api/auth/login").cookie(sessionCookie)
+                        .header("X-MapInBoot-CSRF", csrfToken)
+                        .contentType("application/json")
+                        .content("{\"password\":\"wrong-password\"}"))
+                .andExpect(status().isUnauthorized());
+        MvcResult refreshedAfterLoginFailure = mockMvc.perform(get("/mapinboot/api/auth/status").cookie(sessionCookie))
+                .andExpect(status().isOk())
+                .andReturn();
+        String loginCsrfToken = com.jayway.jsonpath.JsonPath.read(
+                refreshedAfterLoginFailure.getResponse().getContentAsString(), "$.csrfToken");
+        MvcResult login = mockMvc.perform(post("/mapinboot/api/auth/login").cookie(sessionCookie)
+                        .header("X-MapInBoot-CSRF", loginCsrfToken)
+                        .contentType("application/json")
+                        .content("{\"password\":\"sdk-test-password\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie authenticatedSessionCookie = login.getResponse().getCookie("PORTFOLIO_SESSION");
+        if (authenticatedSessionCookie == null) {
+            authenticatedSessionCookie = sessionCookie;
+        }
+        assertThat(authenticatedSessionCookie.getValue()).isNotEqualTo(sessionCookie.getValue());
+
+        MvcResult authenticated = mockMvc.perform(get("/mapinboot/api/auth/status").cookie(authenticatedSessionCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated").value(true))
+                .andReturn();
+        String authenticatedCsrfToken = com.jayway.jsonpath.JsonPath.read(
+                authenticated.getResponse().getContentAsString(), "$.csrfToken");
+        MvcResult snapshot = mockMvc.perform(get("/mapinboot/api/snapshot").cookie(authenticatedSessionCookie))
+                .andReturn();
+        assertThat(snapshot.getResponse().getStatus()).isIn(200, 404);
+        mockMvc.perform(post("/mapinboot/api/auth/logout").cookie(authenticatedSessionCookie)
+                        .header("X-MapInBoot-CSRF", authenticatedCsrfToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/mapinboot/api/snapshot").cookie(authenticatedSessionCookie))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/mapinboot/api/status").cookie(authenticatedSessionCookie))
+                .andExpect(status().isUnauthorized());
     }
 
     // BCrypt Cost와 임의 기본 사용자 미생성 검증

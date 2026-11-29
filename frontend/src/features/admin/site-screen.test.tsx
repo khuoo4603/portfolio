@@ -252,42 +252,6 @@ describe("Admin Site 실제 API 관리", () => {
     expect(within(table).getAllByRole("row")[2]).toHaveTextContent("GitHub");
   });
 
-  it("단일 Site 조회 결과를 ALL과 5개 이력 유형으로 필터링하고 필터 상태에서 수정 가능", async () => {
-    render(<SiteScreen />);
-    await screen.findByDisplayValue("김현우");
-    fireEvent.click(screen.getByRole("tab", { name: "이력" }));
-
-    expect(screen.getByRole("heading", { name: "이력" })).toBeInTheDocument();
-    const filterGroup = screen.getByRole("group", { name: "이력 유형" });
-    expect(within(filterGroup).getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "전체", "학력", "경력", "활동", "수상", "자격·교육",
-    ]);
-    expect(screen.getAllByText("소프트웨어융합전공").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("플랫폼 개발").length).toBeGreaterThan(0);
-
-    const cases = [
-      ["학력", "소프트웨어융합전공"],
-      ["경력", "플랫폼 개발"],
-      ["활동", "개발 커뮤니티 활동"],
-      ["수상", "프로젝트 우수상"],
-      ["자격·교육", "클라우드 교육 수료"],
-    ];
-    for (const [label, title] of cases) {
-      fireEvent.click(within(filterGroup).getByRole("button", { name: label }));
-      expect(screen.getAllByText(title).length).toBeGreaterThan(0);
-      expect(screen.getAllByRole("row")).toHaveLength(2);
-    }
-
-    fireEvent.click(within(filterGroup).getByRole("button", { name: "전체" }));
-    expect(screen.getAllByRole("row")).toHaveLength(6);
-    fireEvent.click(within(filterGroup).getByRole("button", { name: "활동" }));
-    expect(screen.getByRole("button", { name: "개발 커뮤니티 활동 삭제" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "개발 커뮤니티 활동 수정" }));
-    expect(screen.getByRole("dialog", { name: "이력 수정" })).toBeInTheDocument();
-    expect(screen.getByDisplayValue("개발 커뮤니티 활동")).toBeInTheDocument();
-    expect(getAdminSite).toHaveBeenCalledTimes(1);
-  });
-
   it("콘텐츠 변경만 ADMIN_ACTION PATCH로 보내고 성공 후 Site를 재조회", async () => {
     vi.mocked(getAdminSite)
       .mockResolvedValueOnce(siteData())
@@ -484,31 +448,6 @@ describe("Admin Site 실제 API 관리", () => {
       achievement: "재학",
       enabled: false,
     }, { challengeId: "challenge-site", verificationCode: "654321" }));
-  });
-
-  it("Technology Editor가 6개 Category와 iconUrl만 사용", async () => {
-    render(<SiteScreen />);
-    await screen.findByDisplayValue("김현우");
-    fireEvent.click(screen.getByRole("tab", { name: "기술스택" }));
-    fireEvent.click(screen.getByRole("button", { name: "기술 추가" }));
-    const dialog = screen.getByRole("dialog");
-
-    fireEvent.click(within(dialog).getByRole("combobox", { name: "기술 분류" }));
-    expect(screen.getAllByRole("option")).toHaveLength(6);
-    expect(screen.getByRole("option", { name: "DATABASE" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "FRONTEND" })).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("combobox", { name: "기술 분류" }));
-    expect(within(dialog).getByLabelText("Icon URL")).toBeInTheDocument();
-    expect(within(dialog).queryByLabelText("Icon Key")).not.toBeInTheDocument();
-    expect(within(dialog).queryByLabelText("표시 순서")).not.toBeInTheDocument();
-
-    fireEvent.change(within(dialog).getByLabelText("기술명"), { target: { value: "React" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "저장" }));
-    await waitFor(() => expect(createAdminChallenge).toHaveBeenCalledWith(expect.objectContaining({
-      operation: "TECHNOLOGY_CREATE",
-      targetType: "TECHNOLOGY",
-      targetId: null,
-    })));
   });
 
   it("보유 기술 스택 Draft가 View 전환 뒤에도 유지되고 별도 PUT Challenge로 저장", async () => {

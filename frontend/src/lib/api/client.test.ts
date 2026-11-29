@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ApiNetworkError, apiRequest, clearCsrfToken, formatApiError, getCsrfToken } from "./client";
+import { deleteQuizSubject } from "@/features/tools/tools-api";
 
 describe("공통 API Client", () => {
   beforeEach(() => {
@@ -25,6 +26,16 @@ describe("공통 API Client", () => {
       method: "GET",
       credentials: "include",
     }));
+  });
+
+  it("과목 삭제 요청에 false와 true Query를 직렬화", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ token: "csrf-token" }))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await deleteQuizSubject(3, false);
+    await deleteQuizSubject(3, true);
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/tools/quiz-subjects/3?deleteQuizzes=false");
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/tools/quiz-subjects/3?deleteQuizzes=true");
   });
 
   it.each(["POST", "PUT", "PATCH", "DELETE"])("%s에 공통 CSRF Header를 적용하고 상태 변경을 재시도하지 않음", async (method) => {

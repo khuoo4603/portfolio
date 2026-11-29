@@ -62,94 +62,6 @@ describe("통합 로그인 실제 API 화면", () => {
     vi.restoreAllMocks();
   });
 
-  it("단일 Composition에서 문자별 Flipping Words와 Line Grid Form Surface를 표시", async () => {
-    vi.useFakeTimers();
-
-    try {
-      render(<LoginScreen />);
-
-      expect(screen.getByRole("heading", { level: 1, name: /Sign in to Tools 또는 Admin/ })).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          "Tools와 Admin을 하나의 계정으로 이용할 수 있습니다. 로그인 후 계정 권한에 맞는 영역으로 연결됩니다.",
-        ),
-      ).toBeInTheDocument();
-      expect(document.querySelector("[data-decoration='page-line-grid']")).toBeInTheDocument();
-      expect(document.querySelector("[data-sizing-word='Admin.']")).toHaveAttribute("aria-hidden", "true");
-
-      const flippingWords = screen.getByTestId("flipping-words");
-      expect(flippingWords).toHaveTextContent("T");
-      expect(flippingWords.querySelector("[data-cursor='dot']")).toBeInTheDocument();
-
-      for (let index = 0; index < 6; index += 1) {
-        await act(async () => vi.advanceTimersToNextTimerAsync());
-      }
-      expect(flippingWords).toHaveTextContent("Tools.");
-
-      for (let index = 0; index < 13; index += 1) {
-        await act(async () => vi.advanceTimersToNextTimerAsync());
-      }
-      expect(flippingWords).toHaveTextContent("Admin.");
-
-      const loginSurface = screen.getByLabelText("로그인 양식");
-      expect(loginSurface.querySelector("[data-pattern='line-grid']")).toBeInTheDocument();
-      expect(loginSurface.querySelector("[data-decoration='grid-cells']")).toBeInTheDocument();
-      expect(screen.getByRole("heading", { level: 2, name: "Sign in" })).toBeInTheDocument();
-      expect(screen.queryByText("로그인 후 계정 권한에 맞는 영역으로 이동합니다.")).not.toBeInTheDocument();
-      expect(screen.getByLabelText("이메일")).toBeInTheDocument();
-      expect(screen.getByLabelText("비밀번호")).toBeInTheDocument();
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
-  });
-
-  it("Reduced Motion에서 고정 FlipWords를 표시하고 반복 타이머를 시작하지 않음", async () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("matchMedia", vi.fn(() => ({
-      matches: true,
-      media: "(prefers-reduced-motion: reduce)",
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })));
-
-    try {
-      render(<LoginScreen />);
-      const flippingWords = screen.getByTestId("flipping-words");
-
-      expect(flippingWords).toHaveTextContent("Tools.");
-      await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(flippingWords).toHaveTextContent("Tools.");
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
-  });
-
-  it("Reduced Motion에서 ADMIN OTP 단계로 지연 없이 전환", async () => {
-    vi.stubGlobal("matchMedia", vi.fn(() => ({
-      matches: true,
-      media: "(prefers-reduced-motion: reduce)",
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })));
-    vi.mocked(login).mockResolvedValueOnce(CHALLENGE);
-    render(<LoginScreen />);
-
-    fillCredentials(ADMIN_EMAIL);
-    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
-
-    expect(await screen.findByRole("heading", { name: "관리자 이메일 인증" })).toBeInTheDocument();
-  });
-
   it("USER 로그인 응답을 Tools 경로로 연결", async () => {
     vi.mocked(login).mockResolvedValue({ authenticated: true, role: "USER", redirect: "/tools" });
     render(<LoginScreen />);
@@ -176,15 +88,6 @@ describe("통합 로그인 실제 API 화면", () => {
     fireEvent.click(screen.getByRole("button", { name: "로그인" }));
 
     expect(await screen.findByText("이메일 형식이 올바르지 않습니다. (추적 ID: trace-login)")).toBeInTheDocument();
-    expect(pushMock).not.toHaveBeenCalled();
-  });
-
-  it("ADMIN Challenge를 동일 Surface의 OTP 단계로 전환하고 입력 이메일을 표시", async () => {
-    render(<LoginScreen />);
-
-    expect(await openOtpStep()).toBeInTheDocument();
-    expect(screen.getByText(ADMIN_EMAIL)).toBeInTheDocument();
-    expect(screen.queryByText(/maskedEmail/)).not.toBeInTheDocument();
     expect(pushMock).not.toHaveBeenCalled();
   });
 

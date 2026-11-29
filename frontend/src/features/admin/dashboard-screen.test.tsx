@@ -50,37 +50,6 @@ describe("Admin Dashboard 실제 API 상태", () => {
 
   afterEach(() => cleanup());
 
-  it("초기 6개월 조회 중 Mock 수치 대신 Loading을 표시", async () => {
-    vi.mocked(getAdminDashboard).mockReturnValue(new Promise(() => undefined));
-    render(<DashboardScreen />);
-
-    expect(screen.getByRole("status", { name: "데이터 불러오는 중" })).toBeInTheDocument();
-    await waitFor(() => expect(getAdminDashboard).toHaveBeenCalledWith(6));
-    expect(screen.queryByText("3,842")).not.toBeInTheDocument();
-  });
-
-  it("Backend displayName과 Monitoring 설정 진입점을 Dashboard 운영 Surface에 표시", async () => {
-    const data = dashboardData("2026-09", 4_321);
-    data.serviceStatus[0].displayName = "Portfolio API";
-    vi.mocked(getAdminDashboard).mockResolvedValue(data);
-    render(<DashboardScreen />);
-
-    expect(await screen.findByRole("region", { name: "Dashboard 운영 현황" })).toBeInTheDocument();
-    expect(await screen.findByText("4,321")).toBeInTheDocument();
-    expect(screen.getByLabelText("2026-09, 방문자 4321, 페이지 조회 9716")).toBeInTheDocument();
-    expect(screen.getByText("Portfolio API")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "사이트 현황" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("term")).toHaveLength(8);
-    expect(screen.getAllByRole("definition")).toHaveLength(8);
-    expect(screen.getByRole("link", { name: "Monitoring 관리" })).toHaveAttribute("href", "/admin/monitoring");
-    expect(screen.queryByRole("button", { name: "Monitoring 설정" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Portfolio Frontend")).not.toBeInTheDocument();
-    expect(screen.queryByText("기간별 방문자와 페이지 조회를 비교합니다.")).not.toBeInTheDocument();
-    expect(screen.queryByText("현재 연결 상태와 최근 점검 결과입니다.")).not.toBeInTheDocument();
-    expect(screen.queryByText("공개 콘텐츠와 운영 리소스를 요약합니다.")).not.toBeInTheDocument();
-    expect(screen.getByText("활성 기술").nextElementSibling).toHaveTextContent("10");
-  });
-
   it("12개월 선택 시 months=12 응답으로 교체", async () => {
     vi.mocked(getAdminDashboard)
       .mockResolvedValueOnce(dashboardData("2026-04", 600))

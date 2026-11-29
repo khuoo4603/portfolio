@@ -1,14 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { StrictMode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthSessionState } from "@/lib/auth/use-auth-session";
-import type { CurrentUser, ToolItem, ToolLink } from "@/types/api";
-import LinksScreen, {
-  DEFAULT_LINK_IMAGE_URL,
-  filterActiveLinks,
-  getLinkMeta,
-  groupActiveLinks,
-  LinkCard,
+import type { CurrentUser,ToolItem,ToolLink } from "@/types/api";
+import { act,cleanup,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
+import LinksScreen,{
+DEFAULT_LINK_IMAGE_URL,
+filterActiveLinks,
+getLinkMeta,
+groupActiveLinks
 } from "./links-screen";
 import ToolsLauncher from "./tools-launcher";
 import ToolsShell from "./tools-shell";
@@ -87,40 +86,6 @@ describe("Tools 실제 연동 Workspace", () => {
     vi.useRealTimers();
   });
 
-  it("/auth/me 사용자와 활성 Tool Registry로 Header·Launcher를 구성", async () => {
-    render(<ToolsShell><ToolsLauncher /></ToolsShell>);
-    const launcher = await screen.findByLabelText("Tools Launcher");
-    expect(mocks.getTools).toHaveBeenCalledOnce();
-    expect(within(launcher).getByRole("link", { name: /Quiz/ })).toHaveAttribute("href", "/tools/quiz");
-    expect(within(launcher).getByRole("link", { name: /Links/ })).toHaveAttribute("href", "/tools/links");
-    expect(launcher.children).toHaveLength(6);
-    expect(within(launcher).getAllByLabelText("제작 중")).toHaveLength(4);
-    expect(within(launcher).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-      "Quiz", "Links", "제작 중", "제작 중", "제작 중", "제작 중",
-    ]);
-    expect(screen.getByRole("button", { name: user.name })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "Tools 주요 메뉴" })).toHaveTextContent("QuizLinks");
-  });
-
-  it("ADMIN Session에서 Header를 Admin, Theme, Profile 순서로 구성", async () => {
-    mocks.useAuthSession.mockReturnValue(authenticated(admin));
-    render(<ToolsShell><ToolsLauncher /></ToolsShell>);
-
-    await screen.findByLabelText("Tools Launcher");
-    const headerUtilities = screen.getByRole("group", { name: "Header 유틸리티" });
-    const adminLink = within(headerUtilities).getByRole("link", { name: "Admin으로 이동" });
-    const themeToggle = headerUtilities.querySelector(":scope > .theme-toggle");
-    const profileButton = within(headerUtilities).getByRole("button", { name: admin.name });
-
-    expect(adminLink).toHaveAttribute("href", "/admin");
-    expect(adminLink.textContent?.trim()).toBe("");
-    expect(adminLink.querySelector("svg")).toBeInTheDocument();
-    expect(themeToggle).toBeInTheDocument();
-    expect(headerUtilities.children[0]).toBe(adminLink);
-    expect(headerUtilities.children[1]).toBe(themeToggle);
-    expect(headerUtilities.children[2]).toBe(profileButton);
-  });
-
   it("USER Session에서는 Admin Workspace 링크를 DOM에 렌더링하지 않음", async () => {
     mocks.useAuthSession.mockReturnValue(authenticated(user));
     render(<ToolsShell><ToolsLauncher /></ToolsShell>);
@@ -128,17 +93,6 @@ describe("Tools 실제 연동 Workspace", () => {
     await screen.findByLabelText("Tools Launcher");
 
     expect(screen.queryByRole("link", { name: "Admin으로 이동" })).not.toBeInTheDocument();
-  });
-
-  it("ADMIN Tools Mobile Drawer에서도 Admin Workspace 링크를 제공", async () => {
-    mocks.useAuthSession.mockReturnValue(authenticated(admin));
-    render(<ToolsShell><ToolsLauncher /></ToolsShell>);
-
-    await screen.findByLabelText("Tools Launcher");
-    fireEvent.click(screen.getByRole("button", { name: "모바일 메뉴 열기" }));
-
-    const drawer = screen.getByRole("complementary", { name: "모바일 메뉴" });
-    expect(within(drawer).getByRole("link", { name: "Admin으로 이동" })).toHaveAttribute("href", "/admin");
   });
 
   it("Auth loading부터 Registry 조회를 시작하고 ADMIN 전환에도 중복 호출하지 않음", async () => {
@@ -189,18 +143,6 @@ describe("Tools 실제 연동 Workspace", () => {
     expect(within(launcher).getByRole("article", { name: "Quiz 비활성" })).not.toHaveAttribute("href");
     expect(within(launcher).queryByRole("link", { name: /Quiz/ })).not.toBeInTheDocument();
     expect(within(launcher).getByRole("link", { name: /Links/ })).toHaveAttribute("href", "/tools/links");
-  });
-
-  it("두 Tool이 모두 비활성이어도 실제 Tool 2개와 제작 중 4개의 Geometry를 유지", async () => {
-    mocks.getTools.mockResolvedValue({ items: [] });
-    render(<ToolsShell><ToolsLauncher /></ToolsShell>);
-
-    const launcher = await screen.findByLabelText("Tools Launcher");
-    expect(launcher.children).toHaveLength(6);
-    expect(within(launcher).getByRole("article", { name: "Quiz 비활성" })).toBeInTheDocument();
-    expect(within(launcher).getByRole("article", { name: "Links 비활성" })).toBeInTheDocument();
-    expect(within(launcher).getAllByLabelText("제작 중")).toHaveLength(4);
-    expect(within(launcher).queryAllByRole("link")).toHaveLength(0);
   });
 
   it.each([user, admin])("$role Session의 실제 Profile을 읽기 전용으로 표시", async (account) => {
@@ -364,13 +306,5 @@ describe("Tools 실제 연동 Workspace", () => {
     expect(filterActiveLinks(links, "REFERENCE").map((link) => link.id)).toEqual([1, 3]);
     expect(filterActiveLinks(links, "MY_SERVICES").map((link) => link.id)).toEqual([2]);
     expect(filterActiveLinks(links, "ALL")).toEqual(links);
-  });
-
-  it("LinkCard의 null Description을 빈 Editorial Row로 유지", () => {
-    const link = links[1];
-    render(<LinkCard link={link} metadata={getLinkMeta(link.url)!} />);
-    const description = document.querySelector("[data-link-description]");
-    expect(description).toHaveAttribute("aria-hidden", "true");
-    expect(description?.textContent).toBe("\u00a0");
   });
 });

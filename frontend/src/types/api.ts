@@ -191,6 +191,8 @@ export type QuizSummary = {
   subjectId: number | null;
   createdAt: string;
   updatedAt: string;
+  description: string | null;
+  questionCount: number;
 };
 
 export type QuizListResponse = {
@@ -200,11 +202,13 @@ export type QuizListResponse = {
 export type SavedQuiz = QuizSummary & {
   quizJson: unknown;
   responseJson: unknown | null;
+  explanationRequests: unknown;
 };
 
 export type QuizSubject = {
   id: number;
   name: string;
+  hidden: boolean;
   createdAt: string;
   updatedAt: string;
 };

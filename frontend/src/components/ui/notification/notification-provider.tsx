@@ -4,12 +4,14 @@ import { CircleCheck, Info, TriangleAlert, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import styles from "./notification.module.css";
 
-type NotificationType = "success" | "info" | "error";
+type NotificationType = "success" | "info" | "warning" | "error";
+type NotificationVariant = "default" | "quiz";
 
 type NotificationInput = {
   type: NotificationType;
   title: string;
   message: string;
+  critical?: boolean;
 };
 
 type NotificationItem = NotificationInput & {
@@ -26,7 +28,14 @@ const NotificationContext = createContext<NotificationContextValue>({ notify: ()
 const NOTIFICATION_DURATION: Record<NotificationType, number> = {
   success: 10_000,
   info: 10_000,
+  warning: 10_000,
   error: 30_000,
+};
+const QUIZ_NOTIFICATION_DURATION: Record<NotificationType, number> = {
+  success: 2_000,
+  info: 3_000,
+  warning: 4_000,
+  error: 5_000,
 };
 const NOTIFICATION_EXIT_DURATION = 180;
 const MAX_NOTIFICATIONS = 4;
@@ -40,12 +49,14 @@ export function useNotification() {
 function NotificationCenter({
   notifications,
   onClose,
+  variant,
 }: {
   notifications: NotificationItem[];
   onClose: (id: number) => void;
+  variant: NotificationVariant;
 }) {
   return (
-    <div className={styles.notificationCenter} aria-label="알림">
+    <div className={styles.notificationCenter} data-presentation={variant} aria-label="알림">
       {notifications.map((notification) => (
         <section
           className={`${styles.notification} ${styles[`notification${notification.type[0].toUpperCase()}${notification.type.slice(1)}`]}`}
@@ -57,7 +68,7 @@ function NotificationCenter({
           <div className={styles.notificationIcon} aria-hidden="true">
             {notification.type === "success" ? <CircleCheck /> : null}
             {notification.type === "info" ? <Info /> : null}
-            {notification.type === "error" ? <TriangleAlert /> : null}
+            {notification.type === "warning" || notification.type === "error" ? <TriangleAlert /> : null}
           </div>
           <div className={styles.notificationCopy}>
             <strong className="type-body">{notification.title}</strong>
@@ -73,10 +84,24 @@ function NotificationCenter({
 }
 
 // Admin·Tools에서 재사용하는 알림 상태와 Timer 정책
-export function NotificationProvider({ children, topOffset }: { children: ReactNode; topOffset?: string }) {
+export function NotificationProvider({
+  children,
+  topOffset,
+  variant = "default",
+}: {
+  children: ReactNode;
+  topOffset?: string;
+  variant?: NotificationVariant;
+}) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const notificationId = useRef(0);
   const notificationTimers = useRef(new Map<number, number>());
+  const notificationsRef = useRef(notifications);
+
+  const updateNotifications = useCallback((next: NotificationItem[]) => {
+    notificationsRef.current = next;
+    setNotifications(next);
+  }, []);
 
   const beginExit = useCallback((id: number) => {
     const timer = notificationTimers.current.get(id);
@@ -87,31 +112,41 @@ export function NotificationProvider({ children, topOffset }: { children: ReactN
 
     notificationTimers.current.set(id, window.setTimeout(() => {
       notificationTimers.current.delete(id);
-      setNotifications((current) => current.filter((notification) => notification.id !== id));
+      updateNotifications(notificationsRef.current.filter((notification) => notification.id !== id));
     }, NOTIFICATION_EXIT_DURATION));
-  }, []);
+  }, [updateNotifications]);
 
   const closeNotification = useCallback((id: number) => {
-    setNotifications((current) => current.map((notification) => (
+    const current = notificationsRef.current;
+    if (!current.some((notification) => notification.id === id && !notification.closing)) return;
+    updateNotifications(current.map((notification) => (
       notification.id === id ? { ...notification, closing: true } : notification
     )));
     beginExit(id);
-  }, [beginExit]);
+  }, [beginExit, updateNotifications]);
 
   const notify = useCallback((notification: NotificationInput) => {
     const id = notificationId.current + 1;
     notificationId.current = id;
-    setNotifications((current) => {
-      const active = current.filter((item) => !item.closing);
-      const oldestActive = active.length >= MAX_NOTIFICATIONS ? active[0] : null;
-      if (oldestActive) beginExit(oldestActive.id);
-      return [
-        ...current.map((item) => item.id === oldestActive?.id ? { ...item, closing: true } : item),
-        { ...notification, id, closing: false },
-      ];
-    });
-    notificationTimers.current.set(id, window.setTimeout(() => closeNotification(id), NOTIFICATION_DURATION[notification.type]));
-  }, [beginExit, closeNotification]);
+    const current = notificationsRef.current;
+    const active = current.filter((item) => !item.closing);
+    const oldestDismissible = active.length >= MAX_NOTIFICATIONS
+      ? active.find((item) => !item.critical) ?? null
+      : null;
+    const next = [
+      ...current.map((item) => item.id === oldestDismissible?.id ? { ...item, closing: true } : item),
+      { ...notification, id, closing: false },
+    ];
+    updateNotifications(next);
+    if (oldestDismissible) beginExit(oldestDismissible.id);
+
+    const duration = variant === "quiz"
+      ? notification.critical ? null : QUIZ_NOTIFICATION_DURATION[notification.type]
+      : NOTIFICATION_DURATION[notification.type];
+    if (duration !== null) {
+      notificationTimers.current.set(id, window.setTimeout(() => closeNotification(id), duration));
+    }
+  }, [beginExit, closeNotification, updateNotifications, variant]);
 
   useEffect(() => () => {
     notificationTimers.current.forEach((timer) => window.clearTimeout(timer));
@@ -122,7 +157,7 @@ export function NotificationProvider({ children, topOffset }: { children: ReactN
     <NotificationContext.Provider value={{ notify, isProviderMounted: true }}>
       <div style={topOffset ? { "--notification-top-offset": topOffset } as CSSProperties : undefined}>
       {children}
-      <NotificationCenter notifications={notifications} onClose={closeNotification} />
+      <NotificationCenter notifications={notifications} onClose={closeNotification} variant={variant} />
       </div>
     </NotificationContext.Provider>
   );

@@ -80,3 +80,15 @@ management:
       probes:
         enabled: true
       show-details: never
+
+mapinboot:
+  enabled: false
+  web:
+    enabled: false
+    auth-mode: PASSWORD
+    login:
+      password: ${MAPINBOOT_PASSWORD:}
+      session-timeout: 30m
+  snapshot:
+    directory: ${MAPINBOOT_SNAPSHOT_DIRECTORY:./build/mapinboot-data/snapshots}
+    retention-days: 7

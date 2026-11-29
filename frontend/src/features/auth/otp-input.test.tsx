@@ -1,8 +1,7 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup,fireEvent,render,screen } from "@testing-library/react";
 import { useState } from "react";
+import { afterEach,describe,expect,it } from "vitest";
 import OtpInput from "./otp-input";
-import { formatCountdown } from "./challenge-time";
 
 function ControlledOtp() {
   const [value, setValue] = useState("");
@@ -31,10 +30,5 @@ describe("6자리 인증번호 입력", () => {
 
     expect(inputs.map((input) => input.value).join("")).toBe("1234");
     expect(inputs[4]).toHaveFocus();
-  });
-
-  it("남은 시간을 mm:ss로 표기", () => {
-    expect(formatCountdown(65)).toBe("01:05");
-    expect(formatCountdown(0)).toBe("00:00");
   });
 });

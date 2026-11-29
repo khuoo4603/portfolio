@@ -28,6 +28,7 @@ describe("Tools API", () => {
       title: "Fixture Quiz",
       quizJson: { questions: [] },
       responseJson: { 0: ["1"] },
+      explanationRequests: [1],
     };
 
     await getQuizzes();
