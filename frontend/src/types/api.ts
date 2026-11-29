@@ -208,6 +208,7 @@ export type SavedQuiz = QuizSummary & {
 export type QuizSubject = {
   id: number;
   name: string;
+  hidden: boolean;
   createdAt: string;
   updatedAt: string;
 };

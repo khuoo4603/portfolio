@@ -456,6 +456,8 @@ function SavedQuizHistory({
   onOpenSubjectMenu,
   onRenameSubject,
   onDeleteSubject,
+  onVisibilitySubject,
+  subjectBusy,
   onOpenQuizMenu,
   onMoveQuiz,
   onRenameQuiz,
@@ -491,6 +493,8 @@ function SavedQuizHistory({
   onOpenSubjectMenu: (subjectId: number) => void;
   onRenameSubject: (subject: QuizSubject) => void;
   onDeleteSubject: (subject: QuizSubject) => void;
+  onVisibilitySubject: (subject: QuizSubject) => void;
+  subjectBusy: boolean;
   onOpenQuizMenu: (quizId: number) => void;
   onMoveQuiz: (quiz: QuizSummary) => void;
   onRenameQuiz: (quiz: QuizSummary) => void;
@@ -499,6 +503,7 @@ function SavedQuizHistory({
   const unassignedQuizzes = quizzes.filter((quiz) => quiz.subjectId === null);
   const [unassignedLimit, setUnassignedLimit] = useState(5);
   const [subjectLimits, setSubjectLimits] = useState<Record<number, number>>({});
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const activeSubject = subjectMenuId === null ? null : subjects.find((subject) => subject.id === subjectMenuId) ?? null;
   const activeQuiz = quizMenuId === null ? null : quizzes.find((quiz) => quiz.id === quizMenuId) ?? null;
@@ -613,7 +618,20 @@ function SavedQuizHistory({
           </div>
         </div>
         <ul className={styles.subjectList} aria-busy={actionQuizId !== null}>
-          {subjects.map((subject) => {
+          {subjects.some((subject) => subject.hidden) ? (
+            <li className={styles.subjectItem}>
+              <button className={styles.subjectHomeButton} type="button" aria-expanded={hiddenOpen} onClick={() => setHiddenOpen((open) => !open)}>
+                {hiddenOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />} 숨긴 과목
+              </button>
+              {hiddenOpen ? <ul className={styles.subjectList}>{subjects.filter((subject) => subject.hidden).map((subject) => (
+                <li className={styles.subjectRow} key={subject.id}>
+                  <span className={styles.subjectHomeButton}><QuizTitle title={subject.name} /></span>
+                  <button className={styles.subjectMenuButton} type="button" disabled={subjectBusy} onClick={() => onVisibilitySubject(subject)} aria-label={`${subject.name} 복원`}>복원</button>
+                </li>
+              ))}</ul> : null}
+            </li>
+          ) : null}
+          {subjects.filter((subject) => !subject.hidden).map((subject) => {
             const subjectQuizzes = quizzes.filter((quiz) => quiz.subjectId === subject.id);
             const expanded = expandedSubjectIds.has(subject.id);
             const visibleCount = subjectLimits[subject.id] ?? 5;
@@ -649,6 +667,7 @@ function SavedQuizHistory({
                       aria-haspopup="menu"
                       aria-label={`${subject.name} 과목 메뉴`}
                       aria-expanded={subjectMenuId === subject.id}
+                      disabled={subjectBusy}
                       onClick={(event) => {
                         event.stopPropagation();
                         setMenuAnchor(event.currentTarget, 88);
@@ -713,6 +732,7 @@ function SavedQuizHistory({
         {activeSubject ? (
           <>
             <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => onRenameSubject(activeSubject)}>이름 변경</button>
+            <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => onVisibilitySubject(activeSubject)}>과목 숨기기</button>
             <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => onDeleteSubject(activeSubject)}>과목 삭제</button>
           </>
         ) : null}
@@ -779,6 +799,9 @@ function QuizScreenContent() {
   const [subjectError, setSubjectError] = useState("");
   const [subjectBusy, setSubjectBusy] = useState(false);
   const [subjectToDelete, setSubjectToDelete] = useState<QuizSubject | null>(null);
+  const [subjectDeleteCount, setSubjectDeleteCount] = useState<number | null>(null);
+  const [subjectDeleteConfirmed, setSubjectDeleteConfirmed] = useState(false);
+  const [subjectDeleteError, setSubjectDeleteError] = useState("");
   const [moveQuiz, setMoveQuiz] = useState<QuizSummary | null>(null);
   const [moveSubjectId, setMoveSubjectId] = useState<number | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
@@ -800,6 +823,7 @@ function QuizScreenContent() {
   const saveRequest = useRef(0);
   const saveInFlight = useRef(false);
   const sidebarRequest = useRef(0);
+  const subjectCountRequest = useRef(0);
   const detailRequest = useRef(0);
   const detailSelection = useRef<number | null>(null);
   const sidebarOwnerRef = useRef<number | null>(null);
@@ -1113,6 +1137,8 @@ function QuizScreenContent() {
       setEditJsonDraft("");
       setEditJsonOpen(false);
       setActiveSubjectId(null);
+      setSubjectToDelete(null);
+      subjectCountRequest.current += 1;
       setHomeQuizMenu(null);
       setSolverMenuOpen(false);
       setRegistrationError("");
@@ -1876,7 +1902,7 @@ function QuizScreenContent() {
     try {
       const saved = subjectDialog.kind === "create"
         ? await createQuizSubject(name)
-        : await updateQuizSubject(subjectDialog.subject.id, name);
+        : await updateQuizSubject(subjectDialog.subject.id, { name });
       setSubjectDialog(null);
       if (subjectDialog.kind === "create") {
         notify({ type: "success", title: "과목 추가 완료", message: `“${saved.name}” 과목을 추가했습니다.` });
@@ -1891,24 +1917,114 @@ function QuizScreenContent() {
     }
   };
 
+  // 과목 표시 상태 변경과 진행 중인 과목 홈 초안 보호
+  const changeSubjectVisibility = (subject: QuizSubject) => {
+    if (registrationBusy || fileBatchBusy || editJsonBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "과목 변경 대기", message: "진행 중인 등록 또는 저장이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
+    const change = async () => {
+      if (subjectBusy) return;
+      const owner = user.id;
+      setSubjectBusy(true);
+      setSubjectMenuId(null);
+      setSolverMenuOpen(false);
+      sidebarRequest.current += 1;
+      try {
+        const updated = await updateQuizSubject(subject.id, { hidden: !subject.hidden });
+        if (owner !== currentUserId.current) return;
+        setSubjects((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setExpandedSubjectIds((current) => { const next = new Set(current); next.delete(subject.id); return next; });
+        if (updated.hidden && workspaceView === "home" && activeSubjectId === subject.id) setActiveSubjectId(null);
+        notify({ type: "success", title: updated.hidden ? "과목 숨김 완료" : "과목 복원 완료", message: `“${updated.name}” 과목을 변경했습니다.` });
+        void loadSavedQuizzes();
+      } catch (caught) {
+        if (owner === currentUserId.current) notify({ type: "error", title: "과목 변경 실패", message: formatQuizError(caught) });
+      } finally {
+        setSubjectBusy(false);
+      }
+    };
+    if (!subject.hidden && workspaceView === "home" && activeSubjectId === subject.id && (hasRegistrationDraft || hasPendingFiles)) {
+      openNavigationGuard({ id: ++navigationSequence.current, kind: "workspace", href: "과목 숨기기", resume: () => { void change(); } });
+    } else {
+      void change();
+    }
+  };
+
+  // 삭제 대상의 최신 Quiz 수 조회와 관련 미저장 내용 보호
+  const requestSubjectDelete = (subject: QuizSubject) => {
+    if (subjectBusy) return;
+    if (registrationBusy || fileBatchBusy || editJsonBusy || saveInFlight.current || detailLoading) {
+      notify({ type: "warning", title: "과목 삭제 대기", message: "진행 중인 등록 또는 저장이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
+    setSubjectMenuId(null);
+    setSolverMenuOpen(false);
+    const open = () => {
+      const request = ++subjectCountRequest.current;
+      const owner = user.id;
+      setSubjectToDelete(subject);
+      setSubjectDeleteCount(null);
+      setSubjectDeleteConfirmed(false);
+      setSubjectDeleteError("");
+      void getQuizzes().then((response) => {
+        if (request === subjectCountRequest.current && owner === currentUserId.current) {
+          setSubjectDeleteCount(response.items.filter((quiz) => quiz.subjectId === subject.id).length);
+        }
+      }).catch((caught) => {
+        if (request === subjectCountRequest.current && owner === currentUserId.current) setSubjectDeleteError(formatQuizError(caught));
+      });
+    };
+    open();
+  };
+
   // 과목 삭제 후 서버 목록 기준 Quiz 그룹 재동기화
   const removeSubject = async () => {
-    if (!subjectToDelete || subjectBusy) return;
+    if (!subjectToDelete || subjectBusy || !subjectDeleteConfirmed || subjectDeleteCount === null) return;
+    const owner = user.id;
     setSubjectBusy(true);
     try {
       await deleteQuizSubject(subjectToDelete.id);
+      if (owner !== currentUserId.current) return;
+      sidebarRequest.current += 1;
+      detailRequest.current += 1;
+      const deletedIds = new Set(savedQuizzes.filter((quiz) => quiz.subjectId === subjectToDelete.id).map((quiz) => quiz.id));
+      setSavedQuizzes((current) => current.filter((quiz) => quiz.subjectId !== subjectToDelete.id));
+      setSubjects((current) => current.filter((subject) => subject.id !== subjectToDelete.id));
+      if (workspaceView === "home" && activeSubjectId === subjectToDelete.id) {
+        setRegistrationJson("");
+        setFileItems([]);
+        setRegistrationError("");
+        setRegistrationSuccess("");
+      }
       setExpandedSubjectIds((current) => {
         const next = new Set(current);
         next.delete(subjectToDelete.id);
         return next;
       });
-      if (savedSubjectId === subjectToDelete.id) setSavedSubjectId(null);
+      if (savedQuizId !== null && (savedSubjectId === subjectToDelete.id || deletedIds.has(savedQuizId))) {
+        setQuizJson(null);
+        setExam(null);
+        setAnswers({});
+        setExplanationRequests([]);
+        setSavedQuizId(null);
+        setSavedSubjectId(null);
+        setSavedTitle("");
+        setSavedSnapshot(null);
+        setSaveFeedback(null);
+        setAnswerDrawerOpen(false);
+        if (workspaceView === "solver") {
+          setEditJsonDraft("");
+          setEditJsonOpen(false);
+          setWorkspaceView("home");
+        }
+      }
       if (activeSubjectId === subjectToDelete.id) setActiveSubjectId(null);
       setSubjectToDelete(null);
-      notify({ type: "success", title: "과목 삭제 완료", message: "소속 Quiz는 저장된 퀴즈 목록으로 이동했습니다." });
+      notify({ type: "success", title: "과목 삭제 완료", message: "과목과 포함된 Quiz를 삭제했습니다." });
       await loadSavedQuizzes();
     } catch (caught) {
-      notify({ type: "error", title: "과목 삭제 실패", message: formatQuizError(caught) });
+      setSubjectDeleteError(formatQuizError(caught));
     } finally {
       setSubjectBusy(false);
     }
@@ -1961,6 +2077,7 @@ function QuizScreenContent() {
       await loadSavedQuizzes();
     } catch (caught) {
       notify({ type: "error", title: "과목 이동 실패", message: formatQuizError(caught) });
+      void loadSavedQuizzes();
     } finally {
       setMoveBusy(false);
     }
@@ -2129,6 +2246,7 @@ function QuizScreenContent() {
       <div className={`${styles.quizLayout} ${isDesktop && historyCollapsed ? styles.quizLayoutCollapsed : ""}`}>
           {isDesktop ? (
             <SavedQuizHistory
+              key={user.id}
               drawer={false}
               collapsed={historyCollapsed}
               view={workspaceView}
@@ -2165,10 +2283,9 @@ function QuizScreenContent() {
                 setSubjectMenuId((current) => current === subjectId ? null : subjectId);
               }}
               onRenameSubject={(subject) => openSubjectDialog({ kind: "rename", subject })}
-              onDeleteSubject={(subject) => {
-                setSubjectMenuId(null);
-                setSubjectToDelete(subject);
-              }}
+              onDeleteSubject={requestSubjectDelete}
+              onVisibilitySubject={changeSubjectVisibility}
+              subjectBusy={subjectBusy}
               onOpenQuizMenu={(quizId) => {
                 setSubjectMenuId(null);
                 setHomeQuizMenu(null);
@@ -2196,6 +2313,7 @@ function QuizScreenContent() {
                 onClick={() => setHistoryOpen(false)}
               />
               <SavedQuizHistory
+                key={user.id}
                 drawer
                 open={historyOpen}
                 view={workspaceView}
@@ -2228,10 +2346,9 @@ function QuizScreenContent() {
                   setSubjectMenuId((current) => current === subjectId ? null : subjectId);
                 }}
                 onRenameSubject={(subject) => openSubjectDialog({ kind: "rename", subject })}
-                onDeleteSubject={(subject) => {
-                  setSubjectMenuId(null);
-                  setSubjectToDelete(subject);
-                }}
+                onDeleteSubject={requestSubjectDelete}
+                onVisibilitySubject={changeSubjectVisibility}
+                subjectBusy={subjectBusy}
                 onOpenQuizMenu={(quizId) => {
                   setSubjectMenuId(null);
                   setHomeQuizMenu(null);
@@ -2266,7 +2383,8 @@ function QuizScreenContent() {
                           <QuizTooltip label="과목 관리 메뉴"><button className={styles.quizSolverIconButton} type="button" aria-label="과목 관리 메뉴" aria-haspopup="menu" aria-expanded={solverMenuOpen} onClick={() => { setSolverMenuOpen((open) => !open); setSubjectMenuId(null); setQuizMenuId(null); setHomeQuizMenu(null); }}><MoreHorizontal aria-hidden="true" /></button></QuizTooltip>
                           {solverMenuOpen ? <div className={`${dropdownStyles.popupSurface} ${dropdownStyles.menuPopup} ${styles.quizSolverMenu}`} role="menu">
                             <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => { setSolverMenuOpen(false); openSubjectDialog({ kind: "rename", subject: activeSubject }); }}>이름 변경</button>
-                            <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => { setSolverMenuOpen(false); setSubjectToDelete(activeSubject); }}>과목 삭제</button>
+                            <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => changeSubjectVisibility(activeSubject)}>과목 숨기기</button>
+                            <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => requestSubjectDelete(activeSubject)}>과목 삭제</button>
                           </div> : null}
                         </div>
                       ) : null}
@@ -2692,9 +2810,10 @@ function QuizScreenContent() {
           <Select
             aria-label="이동할 과목"
             value={moveSubjectId === null ? "" : String(moveSubjectId)}
+            placeholder={subjects.find((subject) => subject.id === moveSubjectId && subject.hidden)?.name ?? "선택"}
             disabled={moveBusy}
             onValueChange={(value) => setMoveSubjectId(value ? Number(value) : null)}
-            options={[{ value: "", label: "과목 없음" }, ...subjects.map((subject) => ({ value: String(subject.id), label: subject.name }))]}
+            options={[{ value: "", label: "과목 없음" }, ...subjects.filter((subject) => !subject.hidden).map((subject) => ({ value: String(subject.id), label: subject.name }))]}
           />
         </label>
       </DialogFrame>
@@ -2785,19 +2904,23 @@ function QuizScreenContent() {
         onCancel={cancelConfirmation}
         onConfirm={confirmAction}
       />
-      <ConfirmDialog
+      <DialogFrame
         variant="admin"
         open={subjectToDelete !== null}
         closeTooltip="과목 삭제 대화상자 닫기"
         title="과목 삭제"
         description={subjectToDelete ? `‘${subjectToDelete.name}’ 과목을 삭제하시겠습니까?` : ""}
-        detail="과목에 포함된 퀴즈는 삭제되지 않으며, 저장된 퀴즈 목록으로 이동합니다."
-        confirmLabel="과목 삭제"
-        danger
-        busy={subjectBusy}
-        onCancel={() => setSubjectToDelete(null)}
-        onConfirm={removeSubject}
-      />
+        onClose={() => { if (!subjectBusy) { subjectCountRequest.current += 1; setSubjectToDelete(null); } }}
+        closeOnBackdrop={!subjectBusy}
+        closeOnEscape={!subjectBusy}
+        footer={<><Button variant="secondary" type="button" disabled={subjectBusy} onClick={() => { subjectCountRequest.current += 1; setSubjectToDelete(null); }}>취소</Button><Button variant="danger" type="button" busy={subjectBusy} disabled={!subjectDeleteConfirmed || subjectDeleteCount === null} onClick={() => void removeSubject()}>과목 삭제</Button></>}
+      >
+        <p>확인 시점의 퀴즈 {subjectDeleteCount === null ? "수 확인 중" : `${subjectDeleteCount}개`}. 서버의 최신 소속 퀴즈가 모두 삭제됩니다.</p>
+        <p>이 과목과 포함된 모든 퀴즈, 답안 및 자세한 설명 요청 상태가 함께 삭제되며 복구할 수 없습니다.</p>
+        {subjectToDelete && dirty && ((workspaceView === "solver" && savedSubjectId === subjectToDelete.id) || (workspaceView === "home" && activeSubjectId === subjectToDelete.id)) ? <p>이 과목의 저장하지 않은 입력과 풀이도 삭제 후 폐기됩니다. 저장해도 함께 삭제됩니다.</p> : null}
+        {subjectDeleteError ? <p role="alert">{subjectDeleteError}</p> : null}
+        <label><input type="checkbox" checked={subjectDeleteConfirmed} disabled={subjectBusy} onChange={(event) => setSubjectDeleteConfirmed(event.currentTarget.checked)} /> 과목과 포함된 모든 퀴즈의 삭제를 확인했습니다.</label>
+      </DialogFrame>
       <DialogFrame
         variant="admin"
         open={pendingNavigation !== null}

@@ -73,10 +73,10 @@ export function createQuizSubject(name: string) {
 }
 
 // 현재 사용자 소유 Quiz 과목명 변경
-export function updateQuizSubject(subjectId: number, name: string) {
+export function updateQuizSubject(subjectId: number, patch: { name?: string; hidden?: boolean }) {
   return apiRequest<QuizSubject>(`/tools/quiz-subjects/${subjectId}`, {
     method: "PATCH",
-    json: { name },
+    json: patch,
   });
 }
 
