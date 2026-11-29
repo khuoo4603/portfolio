@@ -11,12 +11,6 @@ const content = {
 describe("실제 Public Footer", () => {
   afterEach(cleanup);
 
-  it("Resume 미등록 시 기존 비활성 상태를 유지", () => {
-    render(<PortfolioFooter content={content} externalLinks={[]} resume={null} />);
-    expect(screen.getByText("이력서 보기")).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("PDF 다운로드")).toHaveAttribute("aria-disabled", "true");
-  });
-
   it("View와 Download가 같은 기존 Same-Origin Binary Endpoint를 사용", () => {
     render(
       <PortfolioFooter

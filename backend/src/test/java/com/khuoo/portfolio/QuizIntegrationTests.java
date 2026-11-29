@@ -455,6 +455,14 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         createQuiz(createBody("Valid Types", validCodeBlocks, null), user(), true)
                 .andExpect(status().isCreated());
 
+        createQuiz(createBody("Invalid Choices",
+                        "{\"questions\":[{\"type\":\"single\",\"question\":\"Q\",\"choices\":[]}]}", null), user(), true)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("COMMON_VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("quizJson.questions[0].choices"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value("선지 1개 이상 필요"))
+                .andExpect(jsonPath("$.traceId").isNotEmpty());
+
         String[] invalidQuizJson = new String[]{
                 "{}",
                 "{\"questions\":{}}",

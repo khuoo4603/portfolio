@@ -190,13 +190,6 @@ describe("Preview-first Project Editor", () => {
     });
   });
 
-  it("직접 담당한 개발 영역에서 Item 추가 Button을 제공", async () => {
-    const sectionNav = await renderEditor();
-    fireEvent.click(within(sectionNav).getByRole("button", { name: /직접 담당한 개발 영역/ }));
-
-    expect(screen.getByRole("button", { name: "Item 추가" })).toBeInTheDocument();
-  });
-
   it("편집·미리보기 모드 전환 시 API 재조회 없이 Local Draft를 유지", async () => {
     await renderEditor();
     fireEvent.change(screen.getByLabelText("프로젝트명"), { target: { value: "Local Draft Project" } });

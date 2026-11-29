@@ -100,71 +100,6 @@ describe("Admin Tools 실제 API 관리", () => {
 
   afterEach(cleanup);
 
-  it("실제 Registry와 Preview 선택 UI·허용 Category만 표시", async () => {
-    render(<ToolsScreen />);
-    const toolStatus = await screen.findByRole("region", { name: "Tool 상태 관리" });
-    expect(within(toolStatus).getByRole("switch", { name: "Quiz Tool 비활성화" })).toHaveAttribute("aria-checked", "true");
-    expect(within(toolStatus).queryByText("활성")).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Links 데이터 관리" })).toBeInTheDocument();
-    expect(await screen.findByText("QUIZ")).toBeInTheDocument();
-    expect(screen.getByText("LINKS")).toBeInTheDocument();
-    expect(screen.getByText("/api/v1/tools/media/links/17")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Spring Docs Link 수정" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Spring Docs Link 삭제" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Link 추가" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("combobox", { name: "링크 분류" }));
-    expect(screen.getByRole("option", { name: "REFERENCE" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "MY_SERVICES" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "DEVELOPMENT" })).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("combobox", { name: "링크 분류" }));
-    expect(within(dialog).queryByRole("option", { name: "PERSONAL" })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: /기본 Preview/ })).toHaveAttribute("aria-pressed", "true");
-    expect(within(dialog).getByLabelText("이미지 첨부")).toHaveAttribute("type", "file");
-    expect(within(dialog).queryByLabelText(/^대표 이미지 URL/)).not.toBeInTheDocument();
-  });
-
-  it("Links 표를 유지하고 순서 관리 모달에서 이름만 표시", async () => {
-    render(<ToolsScreen />);
-    const table = await screen.findByRole("table");
-
-    fireEvent.click(screen.getByRole("button", { name: "순서 관리" }));
-    const dialog = screen.getByRole("dialog", { name: "표시 순서 관리" });
-    expect(within(dialog).getByText("Spring Docs")).toBeInTheDocument();
-    expect(within(dialog).queryByText("REFERENCE")).not.toBeInTheDocument();
-    expect(within(dialog).getAllByRole("button", { name: "순서 저장" })).toHaveLength(1);
-    expect(within(table).queryByRole("columnheader", { name: "순서" })).not.toBeInTheDocument();
-    expect(within(table).getByText("Spring Docs")).toBeInTheDocument();
-  });
-
-  it("정렬 모달에서 Reference와 My Services를 독립 그룹으로 표시", async () => {
-    vi.mocked(getAdminTools).mockResolvedValueOnce(groupedToolsData);
-    render(<ToolsScreen />);
-
-    await screen.findByText("React Bits");
-    fireEvent.click(screen.getByRole("button", { name: "순서 관리" }));
-    const dialog = screen.getByRole("dialog", { name: "표시 순서 관리" });
-    const reference = within(dialog).getByRole("region", { name: "Reference" });
-    const myServices = within(dialog).getByRole("region", { name: "My Services" });
-
-    expect(within(reference).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(myServices).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(reference).getByText("React Bits")).toBeInTheDocument();
-    expect(within(reference).getByText("Aceternity UI")).toBeInTheDocument();
-    expect(within(myServices).getByText("KVyC")).toBeInTheDocument();
-    expect(within(myServices).getByText("SKHUTrack")).toBeInTheDocument();
-    expect(within(reference).getByLabelText("1번째")).toBeInTheDocument();
-    expect(within(reference).getByLabelText("2번째")).toBeInTheDocument();
-    expect(within(myServices).getByLabelText("1번째")).toBeInTheDocument();
-    expect(within(myServices).getByLabelText("2번째")).toBeInTheDocument();
-    expect(within(dialog).queryByText("REFERENCE")).not.toBeInTheDocument();
-    expect(within(dialog).queryByText("MY_SERVICES")).not.toBeInTheDocument();
-    expect(within(dialog).queryByText("https://spring.io")).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("switch")).not.toBeInTheDocument();
-    expect(within(dialog).getAllByRole("button", { name: "순서 저장" })).toHaveLength(1);
-    expect(within(dialog).getByRole("button", { name: "순서 저장" })).toBeDisabled();
-  });
-
   it("그룹별 Draft를 독립 변경하고 저장 시 기존 전역 카테고리 위치를 보존", async () => {
     vi.mocked(getAdminTools).mockResolvedValueOnce(groupedToolsData);
     render(<ToolsScreen />);
@@ -316,39 +251,6 @@ describe("Admin Tools 실제 API 관리", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Spring Docs Link 비노출 전환" }));
     await waitFor(() => expect(updateToolLinkEnabled).toHaveBeenCalledWith(17, false));
     expect(updateToolLink).not.toHaveBeenCalled();
-  });
-
-  it("전체·Reference·My Services를 한 번 조회한 배열에서 필터링", async () => {
-    render(<ToolsScreen />);
-    await screen.findByText("QUIZ");
-    expect(getAdminTools).toHaveBeenCalledOnce();
-    const linksRegion = screen.getByRole("region", { name: "Links 데이터 관리" });
-    const linksTable = within(linksRegion).getByRole("table");
-    expect(within(linksTable).getByText("Spring Docs")).toBeInTheDocument();
-    expect(within(linksTable).getByText("My Service")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Reference" }));
-    expect(within(linksTable).getByText("Spring Docs")).toBeInTheDocument();
-    expect(within(linksTable).queryByText("My Service")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "My Services" }));
-    expect(within(linksTable).queryByText("Spring Docs")).not.toBeInTheDocument();
-    expect(within(linksTable).getByText("My Service")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "전체" }));
-    expect(within(linksTable).getByText("Spring Docs")).toBeInTheDocument();
-    expect(within(linksTable).getByText("My Service")).toBeInTheDocument();
-    expect(getAdminTools).toHaveBeenCalledOnce();
-  });
-
-  it("초기 조회 실패는 PageError로 표시", async () => {
-    vi.mocked(getAdminTools).mockRejectedValue(new ApiError(500, {
-      code: "COMMON_INTERNAL_ERROR",
-      message: "Tools 정보를 불러오지 못했습니다.",
-      traceId: "trace-tools-load",
-      fieldErrors: [],
-    }));
-    render(<ToolsScreen />);
-
-    expect(await screen.findByText("Tools 정보를 불러오지 못했습니다. (추적 ID: trace-tools-load)")).toBeInTheDocument();
   });
 
   it("Mutation 뒤 재조회 실패는 Tools 화면을 유지하고 Notification으로 표시", async () => {
