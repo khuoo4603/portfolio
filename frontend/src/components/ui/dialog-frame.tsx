@@ -19,6 +19,7 @@ type DialogFrameProps = {
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
   drawer?: boolean;
+  closeTooltip?: string;
 };
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
@@ -37,12 +38,14 @@ export default function DialogFrame({
   closeOnBackdrop = true,
   closeOnEscape = true,
   drawer = false,
+  closeTooltip,
 }: DialogFrameProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const closeOnEscapeRef = useRef(closeOnEscape);
   const titleId = useId();
   const descriptionId = useId();
+  const closeTooltipId = useId();
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -110,13 +113,22 @@ export default function DialogFrame({
         aria-describedby={description ? descriptionId : undefined}
       >
         <header className={styles.dialogHeader}>
-          <div>
+          <div className={styles.dialogHeading}>
             <h2 id={titleId} className="type-title">{title}</h2>
             {description && <p id={descriptionId} className="type-body">{description}</p>}
           </div>
-          <button className={styles.dialogCloseButton} type="button" onClick={onClose} aria-label="대화상자 닫기">
-            <X aria-hidden="true" />
-          </button>
+          <div className={styles.dialogCloseGroup}>
+            <button
+              className={styles.dialogCloseButton}
+              type="button"
+              onClick={onClose}
+              aria-label="대화상자 닫기"
+              aria-describedby={closeTooltip ? closeTooltipId : undefined}
+            >
+              <X aria-hidden="true" />
+            </button>
+            {closeTooltip ? <span className={styles.dialogCloseTooltip} id={closeTooltipId} role="tooltip">{closeTooltip}</span> : null}
+          </div>
         </header>
         {children !== undefined && children !== null ? <div className={styles.dialogBody}>{children}</div> : null}
         {footer && <footer className={styles.dialogFooter}>{footer}</footer>}

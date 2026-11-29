@@ -67,26 +67,42 @@
   gap: var(--space-8);
   min-height: 0;
   padding: var(--space-8) var(--space-12);
-  border-radius: var(--radius-value-md);
 }
 
 .notificationCenter[data-presentation="quiz"] .notificationIcon {
   width: var(--space-24);
   height: var(--space-24);
-  background: color-mix(in srgb, var(--status-success) 14%, var(--bg-surface));
-  color: var(--status-success);
 }
 
 .notificationCenter[data-presentation="quiz"] .notificationIcon svg { width: var(--space-16); height: var(--space-16); }
-.notificationCenter[data-presentation="quiz"] .notificationInfo .notificationIcon { background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-surface)); color: var(--accent-primary); }
-.notificationCenter[data-presentation="quiz"] .notificationWarning .notificationIcon { background: color-mix(in srgb, var(--status-warning) 16%, var(--bg-surface)); color: var(--status-warning); }
-.notificationCenter[data-presentation="quiz"] .notificationError .notificationIcon { background: color-mix(in srgb, var(--status-error) 16%, var(--bg-surface)); color: var(--status-error); }
 .notificationCenter[data-presentation="quiz"] .notificationCopy strong { font-size: var(--font-size-small); }
 .notificationCenter[data-presentation="quiz"] .notificationCopy p { margin-top: var(--space-4); font-size: var(--font-size-small); }
 .notificationCenter[data-presentation="quiz"] .notificationClose { width: var(--space-20); height: var(--space-20); }
 .notificationCenter[data-presentation="quiz"] .notificationClose svg { width: var(--space-16); height: var(--space-16); }
 
 @keyframes notification-enter { from { opacity: 0; transform: translateY(calc(var(--space-8) * -1)); } }
+
+@media (min-width: 1024px) {
+  .notificationCenter[data-presentation="quiz"] {
+    width: min(340px, calc(100vw - var(--space-40)));
+  }
+
+  .notificationCenter[data-presentation="quiz"] .notification {
+    grid-template-columns: var(--space-32) minmax(0, 1fr) var(--space-24);
+    gap: var(--space-12);
+    padding: var(--space-12) var(--space-16);
+  }
+
+  .notificationCenter[data-presentation="quiz"] .notificationIcon {
+    width: var(--space-32);
+    height: var(--space-32);
+  }
+
+  .notificationCenter[data-presentation="quiz"] .notificationClose {
+    width: var(--space-24);
+    height: var(--space-24);
+  }
+}
 
 @media (max-width: 767px) {
   .notificationCenter { top: var(--notification-top-offset, calc(var(--space-64) + var(--space-16))); right: var(--space-16); width: calc(100vw - var(--space-32)); }

@@ -34,10 +34,10 @@
 .drawerDialog { width: min(480px, 100%); max-height: min(82dvh, calc(100dvh - var(--space-24))); border-radius: var(--radius-value-md) var(--radius-value-md) 0 0; border-bottom: 0; }
 .secureDialog { border-color: var(--border-accent); }
 .adminDialog .dialogHeader { align-items: center; padding: var(--space-24) var(--space-64) var(--space-8); border-bottom: 0; }
-.adminDialog .dialogHeader > div { width: 100%; text-align: center; }
+.adminDialog .dialogHeading { flex: 1 1 auto; width: 100%; min-width: 0; text-align: center; }
 .adminDialog .dialogHeader h2 { text-align: center; }
 .adminDialog .dialogHeader p { text-align: center; }
-.adminDialog .dialogCloseButton { position: absolute; top: var(--space-16); right: var(--space-16); }
+.adminDialog .dialogCloseGroup { position: absolute; top: var(--space-16); right: var(--space-16); }
 .adminDialog .dialogBody { padding-top: var(--space-12); }
 .adminDialog .dialogFooter { padding: var(--space-8) var(--space-24) var(--space-24); border-top: 0; background: var(--bg-surface); }
 
@@ -51,10 +51,14 @@
 .dialogFooter { grid-row: 3; display: flex; justify-content: flex-end; gap: var(--space-8); padding: var(--space-16) var(--space-24); border-top: 1px solid var(--border-default); background: var(--bg-elevated); }
 .confirmMessage { margin: 0; color: var(--text-primary); }
 
+.dialogCloseGroup { position: relative; display: inline-grid; flex: 0 0 auto; }
 .dialogCloseButton { width: 36px; height: 36px; display: inline-grid; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid transparent; border-radius: var(--radius-value-sm); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .dialogCloseButton:hover, .dialogCloseButton:focus-visible { border-color: var(--border-default); background: var(--bg-elevated); color: var(--text-primary); }
 .dialogCloseButton:disabled { cursor: not-allowed; opacity: .48; }
 .dialogCloseButton svg { width: 18px; height: 18px; }
+.dialogCloseTooltip { position: absolute; z-index: 2; top: calc(100% + var(--space-4)); right: 0; width: max-content; max-width: min(220px, calc(100vw - var(--space-32))); padding: var(--space-4) var(--space-8); border: 1px solid var(--border-default); border-radius: var(--radius-value-sm); background: var(--bg-elevated); color: var(--text-primary); font-size: var(--font-size-small); opacity: 0; pointer-events: none; visibility: hidden; }
+.dialogCloseButton:hover + .dialogCloseTooltip,
+.dialogCloseButton:focus-visible + .dialogCloseTooltip { opacity: 1; visibility: visible; }
 
 @keyframes backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(var(--space-8)); } to { opacity: 1; transform: translateY(0); } }
