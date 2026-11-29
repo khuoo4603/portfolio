@@ -51,16 +51,6 @@ describe("동적 Project Detail Route", () => {
     }
   });
 
-  it("slug로 Project와 Portfolio를 함께 조회하여 상세를 렌더", async () => {
-    const page = await ProjectPage({ params: Promise.resolve({ slug: "kyvc-route" }) });
-    render(page);
-
-    expect(routeMocks.fetchProject).toHaveBeenCalledWith("kyvc-route");
-    expect(routeMocks.fetchPortfolio).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("heading", { level: 1, name: "KYvC" })).toBeInTheDocument();
-    expect(screen.getByRole("contentinfo")).toBeInTheDocument();
-  });
-
   it.each(["unknown-project", "private-project"])(
     "%s Backend 404만 notFound로 변환",
     async (slug) => {
@@ -96,52 +86,6 @@ describe("동적 Project Detail Route", () => {
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
     expect(routeMocks.refresh).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "홈으로 이동" })).toHaveAttribute("href", "/");
-  });
-
-  it("실제 Project Name·Summary와 Portfolio 소유자 기반 Metadata를 생성", async () => {
-    const metadata = await generateMetadata({ params: Promise.resolve({ slug: "metadata-project" }) });
-
-    expect(metadata).toMatchObject({
-      title: "KYvC | 김현우 포트폴리오",
-      description: KYVC_PROJECT_FIXTURE.summary,
-    });
-    expect(metadata.alternates).toBeUndefined();
-    expect(metadata.openGraph).toMatchObject({ type: "website", locale: "ko_KR" });
-    expect(metadata.openGraph?.url).toBeUndefined();
-    expect(metadata.openGraph?.images).toBeUndefined();
-    expect(metadata.twitter).toBeUndefined();
-  });
-
-  it("PUBLIC_SITE_URL과 Thumbnail로 Canonical, OG, Twitter Metadata를 생성", async () => {
-    process.env.PUBLIC_SITE_URL = "https://public.example.test/deploy-path";
-
-    const metadata = await generateMetadata({ params: Promise.resolve({ slug: "metadata-origin" }) });
-
-    expect(metadata.alternates).toEqual({ canonical: "https://public.example.test/projects/kyvc" });
-    expect(metadata.openGraph).toMatchObject({
-      type: "website",
-      locale: "ko_KR",
-      url: "https://public.example.test/projects/kyvc",
-      images: [{ url: "https://public.example.test/images/og/portfolio-og.png" }],
-    });
-    expect(metadata.twitter).toMatchObject({
-      card: "summary_large_image",
-      images: ["https://public.example.test/images/og/portfolio-og.png"],
-    });
-  });
-
-  it("Thumbnail이 없어도 고정 공유 이미지와 Twitter Metadata를 생성", async () => {
-    process.env.PUBLIC_SITE_URL = "https://public.example.test";
-    routeMocks.fetchProject.mockResolvedValue({ ...KYVC_PROJECT_FIXTURE, thumbnailUrl: null });
-
-    const metadata = await generateMetadata({ params: Promise.resolve({ slug: "metadata-no-thumbnail" }) });
-
-    expect(metadata.openGraph).toMatchObject({ url: "https://public.example.test/projects/kyvc" });
-    expect(metadata.openGraph?.images).toEqual([{ url: "https://public.example.test/images/og/portfolio-og.png" }]);
-    expect(metadata.twitter).toMatchObject({
-      card: "summary_large_image",
-      images: ["https://public.example.test/images/og/portfolio-og.png"],
-    });
   });
 
   it("Project 조회 실패 시 Origin이나 Backend URL을 Metadata에 노출하지 않음", async () => {

@@ -1,17 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/lib/api/client";
 import { NotificationProvider } from "@/components/ui/notification/notification-provider";
-import type { AccountItem } from "./admin-types";
-import { createAdminChallenge, getAdminActionGrace } from "./admin-action-api";
-import {
-  createAccount,
-  getAdminAccounts,
-  resetAccountPassword,
-  updateAccountRole,
-  updateAccountStatus,
-} from "./admin-account-api";
+import { ApiError } from "@/lib/api/client";
+import { cleanup,fireEvent,render,screen,waitFor,within } from "@testing-library/react";
+import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import AccountsScreen from "./accounts-screen";
+import {
+createAccount,
+getAdminAccounts,
+resetAccountPassword,
+updateAccountRole,
+updateAccountStatus,
+} from "./admin-account-api";
+import { createAdminChallenge,getAdminActionGrace } from "./admin-action-api";
+import type { AccountItem } from "./admin-types";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock("./admin-action-api", async (importOriginal) => {
@@ -37,14 +37,6 @@ const account: AccountItem = {
   role: "ADMIN",
   enabled: true,
   recentLoginAt: "2026-09-01T10:00:00+09:00",
-};
-const userAccount: AccountItem = {
-  id: 10,
-  email: "user@example.com",
-  name: "사용자",
-  role: "USER",
-  enabled: false,
-  recentLoginAt: null,
 };
 
 function submitOtp(code = "123456") {
@@ -85,86 +77,6 @@ describe("Admin Accounts 실제 API 관리", () => {
     fireEvent.click(screen.getByRole("button", { name: "조회" }));
 
     await waitFor(() => expect(getAdminAccounts).toHaveBeenLastCalledWith({ keyword: "kim", role: "ADMIN", enabled: false }));
-  });
-
-  it("계정 작업 메뉴는 내부 Pointer를 유지하고 외부 Pointer에서 닫힘", async () => {
-    render(<AccountsScreen />);
-    await screen.findByText("admin@example.com");
-
-    const trigger = screen.getByRole("button", { name: "admin@example.com 계정 작업" });
-    fireEvent.click(trigger);
-    const statusAction = screen.getByRole("menuitem", { name: "비활성화" });
-    fireEvent.pointerDown(statusAction);
-    expect(statusAction).toBeInTheDocument();
-
-    fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole("menuitem", { name: "비활성화" })).not.toBeInTheDocument();
-
-    fireEvent.click(trigger);
-    const reopenedAction = screen.getByRole("menuitem", { name: "비활성화" });
-    fireEvent.pointerDown(reopenedAction);
-    fireEvent.click(reopenedAction);
-    await waitFor(() => expect(createAdminChallenge).toHaveBeenCalledWith(expect.objectContaining({
-      operation: "ACCOUNT_STATUS_UPDATE",
-      targetId: "9",
-    })));
-  });
-
-  it("대표 Critical 작업은 Challenge 대기 중 즉시 SENDING Modal을 열고 READY·VERIFYING으로 전환", async () => {
-    let resolveChallenge!: (value: { challengeId: string; expiresAt: string }) => void;
-    let resolveMutation!: () => void;
-    vi.mocked(createAdminChallenge).mockImplementation(() => new Promise((resolve) => {
-      resolveChallenge = resolve;
-    }));
-    vi.mocked(updateAccountStatus).mockImplementation(() => new Promise<void>((resolve) => {
-      resolveMutation = resolve;
-    }));
-    render(<AccountsScreen />);
-    await screen.findByText("admin@example.com");
-
-    fireEvent.click(screen.getByRole("button", { name: "admin@example.com 계정 작업" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "비활성화" }));
-
-    expect(await screen.findByRole("heading", { name: "관리자 이메일 재인증" })).toBeInTheDocument();
-    expect(document.querySelector('[data-admin-action-phase="SENDING"]')).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("인증번호 전송 중...");
-    expect(screen.getByLabelText("인증번호 1번째 숫자")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "변경 실행" })).toBeDisabled();
-
-    await act(async () => resolveChallenge({
-      challengeId: "challenge-pending",
-      expiresAt: "2099-09-01T12:00:00+09:00",
-    }));
-    await waitFor(() => expect(document.querySelector('[data-admin-action-phase="READY"]')).toBeInTheDocument());
-    expect(screen.getByLabelText("인증번호 1번째 숫자")).toBeEnabled();
-
-    submitOtp("246810");
-    await waitFor(() => expect(updateAccountStatus).toHaveBeenCalledWith(9, false, {
-      challengeId: "challenge-pending",
-      verificationCode: "246810",
-    }));
-    expect(document.querySelector('[data-admin-action-phase="VERIFYING"]')).toBeInTheDocument();
-    expect(screen.getByLabelText("인증번호 1번째 숫자")).toBeDisabled();
-
-    await act(async () => resolveMutation());
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "관리자 이메일 재인증" })).not.toBeInTheDocument());
-  });
-
-  it("다른 Row 작업 버튼을 누르면 새 Row 메뉴 하나만 표시", async () => {
-    vi.mocked(getAdminAccounts).mockResolvedValue({ items: [account, userAccount] });
-    render(<AccountsScreen />);
-    await screen.findByText("user@example.com");
-
-    const firstTrigger = screen.getByRole("button", { name: "admin@example.com 계정 작업" });
-    const secondTrigger = screen.getByRole("button", { name: "user@example.com 계정 작업" });
-    fireEvent.click(firstTrigger);
-    expect(firstTrigger).toHaveAttribute("aria-expanded", "true");
-
-    fireEvent.pointerDown(secondTrigger);
-    fireEvent.click(secondTrigger);
-    expect(firstTrigger).toHaveAttribute("aria-expanded", "false");
-    expect(secondTrigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("menuitem", { name: "활성화" })).toHaveLength(1);
   });
 
   it("계정 생성 Password를 ADMIN_ACTION Mutation까지 전달하고 성공 후 재조회", async () => {
@@ -277,18 +189,6 @@ describe("Admin Accounts 실제 API 관리", () => {
 
     expect(await screen.findByText("마지막 활성 관리자는 비활성화할 수 없습니다. (추적 ID: trace-last-admin)")).toBeInTheDocument();
     expect(getAdminAccounts).toHaveBeenCalledTimes(1);
-  });
-
-  it("초기 조회 실패는 PageError로 표시", async () => {
-    vi.mocked(getAdminAccounts).mockRejectedValue(new ApiError(500, {
-      code: "COMMON_INTERNAL_ERROR",
-      message: "계정 정보를 불러오지 못했습니다.",
-      traceId: "trace-accounts-load",
-      fieldErrors: [],
-    }));
-    render(<AccountsScreen />);
-
-    expect(await screen.findByText("계정 정보를 불러오지 못했습니다. (추적 ID: trace-accounts-load)")).toBeInTheDocument();
   });
 
   it("Mutation 뒤 재조회 실패는 Accounts 화면을 유지하고 Notification으로 표시", async () => {

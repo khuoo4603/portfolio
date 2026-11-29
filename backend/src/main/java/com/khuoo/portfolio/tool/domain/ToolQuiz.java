@@ -40,6 +40,10 @@ public class ToolQuiz {
     @Column(name = "response_json", columnDefinition = "jsonb")
     private JsonNode responseJson;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "explanation_requests", nullable = false, columnDefinition = "jsonb")
+    private JsonNode explanationRequests;
+
     @Column(name = "subject_id")
     private Long subjectId;
 
@@ -49,11 +53,19 @@ public class ToolQuiz {
     @Column(name = "updated_at", nullable = false, insertable = false)
     private OffsetDateTime updatedAt;
 
-    private ToolQuiz(Long accountId, String title, JsonNode quizJson, JsonNode responseJson, Long subjectId) {
+    private ToolQuiz(
+            Long accountId,
+            String title,
+            JsonNode quizJson,
+            JsonNode responseJson,
+            JsonNode explanationRequests,
+            Long subjectId
+    ) {
         this.accountId = accountId;
         this.title = title;
         this.quizJson = quizJson;
         this.responseJson = responseJson;
+        this.explanationRequests = explanationRequests;
         this.subjectId = subjectId;
     }
 
@@ -63,9 +75,10 @@ public class ToolQuiz {
             String title,
             JsonNode quizJson,
             JsonNode responseJson,
+            JsonNode explanationRequests,
             Long subjectId
     ) {
-        return new ToolQuiz(accountId, title, quizJson, responseJson, subjectId);
+        return new ToolQuiz(accountId, title, quizJson, responseJson, explanationRequests, subjectId);
     }
 
     // 전달 필드가 반영된 Quiz 최신 상태 교체
@@ -73,12 +86,14 @@ public class ToolQuiz {
             String newTitle,
             JsonNode newQuizJson,
             JsonNode newResponseJson,
+            JsonNode newExplanationRequests,
             Long newSubjectId,
             OffsetDateTime changedAt
     ) {
         title = newTitle;
         quizJson = newQuizJson;
         responseJson = newResponseJson;
+        explanationRequests = newExplanationRequests;
         subjectId = newSubjectId;
         updatedAt = changedAt;
     }

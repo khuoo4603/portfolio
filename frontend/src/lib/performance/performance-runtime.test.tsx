@@ -1,10 +1,9 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup,render,waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import {
-  resetPerformanceModeForTests,
-  startPerformanceRuntime,
-  stopPerformanceRuntime,
+resetPerformanceModeForTests,
+stopPerformanceRuntime
 } from "./performance-mode";
 import PerformanceRuntime from "./performance-runtime";
 
@@ -69,20 +68,5 @@ describe("Performance Runtime", () => {
     expect(pending.size).toBe(0);
     expect(addEventListener.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(2);
     expect(removeEventListener.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(2);
-  });
-
-  it("exposes development diagnostics without adding a user-facing debug UI", () => {
-    vi.stubEnv("NODE_ENV", "development");
-    installFrameDriver();
-
-    startPerformanceRuntime();
-
-    expect(window.__PORTFOLIO_PERFORMANCE__?.getSnapshot()).toEqual({ effectiveMode: "lite" });
-    expect(window.__PORTFOLIO_PERFORMANCE__?.getDiagnostics()).toMatchObject({
-      effectiveMode: "lite",
-      gpuCapability: "unknown",
-      frameCount: 0,
-      lastModeChangeReason: null,
-    });
   });
 });

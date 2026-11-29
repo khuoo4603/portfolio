@@ -28,6 +28,9 @@ public interface ToolRepository {
     // 사용자 소유 Quiz 단건 조회
     Optional<ToolQuiz> findOwnedQuiz(Long quizId, Long accountId);
 
+    // 수정 대상 Quiz의 배타 잠금 조회
+    Optional<ToolQuiz> findOwnedQuizForUpdate(Long quizId, Long accountId);
+
     // 신규 Quiz 저장
     ToolQuiz saveQuiz(ToolQuiz quiz);
 

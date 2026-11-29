@@ -30,7 +30,7 @@ class MonitoringMigrationTests {
                     """);
         }
 
-        assertThat(flyway(schema, null).migrate().migrationsExecuted).isOne();
+        assertThat(flyway(schema, null).migrate().migrationsExecuted).isEqualTo(2);
 
         try (Connection connection = connection(schema); Statement statement = connection.createStatement()) {
             try (ResultSet settings = statement.executeQuery("""

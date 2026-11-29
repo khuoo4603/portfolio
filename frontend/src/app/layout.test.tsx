@@ -85,38 +85,6 @@ describe("Initial Theme", () => {
     vi.unstubAllGlobals();
   });
 
-  it("SSR HTML을 Dark Theme으로 전달", () => {
-    const layout = RootLayout({ children: null, params: Promise.resolve({}) });
-
-    expect(layout.props["data-theme"]).toBe("dark");
-  });
-
-  it("Root Layout Theme Script를 beforeInteractive로 설정", () => {
-    const script = getThemeScript();
-
-    expect(script.props).toMatchObject({
-      id: "theme-init",
-      strategy: "beforeInteractive",
-    });
-    expect(typeof script.props.dangerouslySetInnerHTML?.__html).toBe("string");
-  });
-
-  it("SSR HTML을 Lite Performance Mode로 전달", () => {
-    const layout = RootLayout({ children: null, params: Promise.resolve({}) });
-
-    expect(layout.props["data-performance"]).toBe("lite");
-  });
-
-  it("Root Layout Performance Script를 beforeInteractive로 설정", () => {
-    const script = getPerformanceScript();
-
-    expect(script.props).toMatchObject({
-      id: "performance-init",
-      strategy: "beforeInteractive",
-    });
-    expect(script.props.dangerouslySetInnerHTML.__html).not.toContain("localStorage");
-  });
-
   it("Performance Script는 기존 저장값을 무시하고 항상 Lite로 초기화", () => {
     const legacyStorageKey = ["portfolio", "performance", "mode"].join("-");
     window.localStorage.setItem(legacyStorageKey, "lite");

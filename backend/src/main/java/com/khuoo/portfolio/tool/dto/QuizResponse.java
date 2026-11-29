@@ -22,6 +22,9 @@ public record QuizResponse(
         @Schema(description = "현재 사용자 풀이 JSON", implementation = Object.class, nullable = true)
         JsonNode responseJson,
 
+        @Schema(description = "상세 설명 요청 문항 ID 배열 또는 위치 참조", type = "array", example = "[1]")
+        JsonNode explanationRequests,
+
         @Schema(description = "최초 저장 시각")
         OffsetDateTime createdAt,
 

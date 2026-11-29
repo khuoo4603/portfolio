@@ -20,6 +20,9 @@ public record QuizCreateRequest(
         @Schema(description = "현재 사용자 풀이 JSON", implementation = Object.class, nullable = true)
         JsonNode responseJson,
 
+        @Schema(description = "상세 설명 요청 문항 ID 배열 또는 위치 참조", type = "array", example = "[1, \"legacy-id\", {\"position\":2}]")
+        JsonNode explanationRequests,
+
         @Schema(description = "연결 과목 식별자", nullable = true, example = "1")
         Long subjectId
 ) {
