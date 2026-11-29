@@ -3404,3 +3404,9 @@
 .quizPageHeader { border-bottom: 0; padding-bottom: 0; }
 .collapsedHistoryToggle { position: fixed; z-index: 20; top: calc(var(--portfolio-header-height) + var(--space-16)); left: var(--space-8); }
 .quizLayoutCollapsed .quizMain { padding-left: var(--space-64); }
+
+/* 오류 상세의 배치별 스크롤과 버튼 간격 */
+.quizErrorDetails { display: grid; gap: var(--space-16); max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.quizErrorDetails p { margin: 0 0 var(--space-8); }
+.quizErrorDialog :global([role="dialog"]) > header p { margin-top: var(--space-12); }
+.quizErrorDialog :global([role="dialog"]) > footer { padding-top: var(--space-16); }

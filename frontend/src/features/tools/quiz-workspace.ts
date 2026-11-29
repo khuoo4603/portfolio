@@ -58,6 +58,11 @@ export function hasQuizJsonDraft(rawValue: string, quizJson: unknown | null, com
   }
 }
 
+// 객체 Key 순서를 제외한 Quiz JSON 의미 변경 확인
+export function hasQuizJsonChanges(current: unknown, saved: unknown) {
+  return stableJson(current) !== stableJson(saved);
+}
+
 // 객체 Key 순서 차이를 제외한 JSON 의미 비교 문자열 생성
 function stableJson(value: unknown): string {
   return JSON.stringify(sortObjectKeys(value)) ?? "null";

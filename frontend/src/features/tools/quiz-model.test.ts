@@ -154,6 +154,90 @@ describe("기존 QuizPage 데이터 계약", () => {
     expect(errorMessage).not.toContain("private-content");
   });
 
+  it.each([
+    ["물결표 Markdown Escape", String.raw`{"title":"T","questions":[{"type":"short","question":"1\~10 범위"}]}`, "1~10 범위"],
+    ["문항 안쪽 큰따옴표", String.raw`{"title":"T","questions":[{"type":"short","question":"변수에 "Hello"를 저장"}]}`, '변수에 "Hello"를 저장'],
+    ["Java 코드 큰따옴표", String.raw`{"title":"T","questions":[{"type":"short","question":"출력","codeBlocks":[{"language":"java","code":"System.out.println("Hello");"}]}]}`, 'System.out.println("Hello");'],
+    ["SVG 속성 큰따옴표", String.raw`{"title":"T","questions":[{"type":"short","question":"SVG","codeBlocks":[{"language":"svg","code":"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"}]}]}`, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/><\/svg>'],
+  ])("문법 오류를 복구해 %s 데이터 보존", (_label, raw, expected) => {
+    const exam = parseExamJson(raw);
+    const question = exam.questions[0];
+    if (expected.startsWith("System.") || expected.startsWith("<svg")) {
+      expect(normalizeCodeBlocks(question)[0].code).toContain(expected);
+    } else {
+      expect(question.question).toContain(expected);
+    }
+  });
+
+  it("Markdown Fence, 단일 인용부호, 누락 쉼표, trailing comma와 문자열 내부 개행을 복구", () => {
+    const raw = "```json\n{title 'T', questions: [{type: 'short' question: '첫째 줄\n둘째 줄',}],}\n```";
+    const exam = parseExamJson(raw);
+
+    expect(exam.title).toBe("T");
+    expect(exam.questions).toEqual([{ type: "short", question: "첫째 줄\n둘째 줄" }]);
+  });
+
+  it("주석과 스마트 따옴표를 처리하고 문항 내부 개행·Tab 보존", () => {
+    const raw = `// GPT 출력\n{title: “T”, questions: [{type: 'short', question: "첫째 줄\n둘째 줄\t끝",}],}`;
+    const exam = parseExamJson(raw);
+    expect(exam.title).toBe("T");
+    expect(exam.questions[0].question).toBe("첫째 줄\n둘째 줄\t끝");
+  });
+
+  it("완성된 문항 뒤 구조 닫힘은 복구하고 내용 중간에서 끊긴 입력은 거절", () => {
+    expect(parseExamJson(String.raw`{"title":"T","questions":[{"type":"short","question":"완성"}`).questions)
+      .toEqual([{ type: "short", question: "완성" }]);
+    expect(() => parseExamJson(String.raw`{"title":"T","questions":[{"type":"short","question":"완성",`))
+      .toThrow("JSON 문법 오류");
+  });
+
+  it("깨진 JSON의 Python 정규식과 Windows 경로 역슬래시 보존", () => {
+    const raw = String.raw`{"title":"T","questions":[{"type":"short","question":"정규식 \d+ 경로 C:\Users\Nina\file.txt"}]}`;
+    const exam = parseExamJson(raw);
+    expect(exam.questions[0].question).toBe(String.raw`정규식 \d+ 경로 C:\Users\Nina\file.txt`);
+  });
+
+  it("문자열 내부 인용문과 쉼표 뒤 자연어를 JSON 구분자로 오인하지 않음", () => {
+    const raw = '{"title":"T","questions":[{"type":"short","question":"문자열 "a", "b"를 구분하는 What\'s 규칙?"}]}';
+    const exam = parseExamJson(raw);
+    expect(exam.questions[0].question).toBe('문자열 "a", "b"를 구분하는 What\'s 규칙?');
+  });
+
+  it("문항 문자열 안의 Markdown Fence와 JSON 예시 원문 보존", () => {
+    const fence = String.fromCharCode(96).repeat(3);
+    const original = { title: "T", questions: [{ type: "short", question: "예시 " + fence + "json\n{\"a\": 1,}\n" + fence + " 끝, 보존" }] };
+    const raw = JSON.stringify(original).replace(/\]}$/, "],}");
+    expect(parseExamJson(raw)).toEqual(original);
+    const code = parseExamJson(JSON.stringify({ title: "T", questions: [{ type: "short", question: "\\uAC00" }] }));
+    expect(code.questions[0].question).toBe("\\uAC00");
+  });
+
+  it("문항 내용이 따옴표 없이 남은 경우 의미를 추측하지 않고 실패", () => {
+    let errorMessage = "";
+    try {
+      parseExamJson('{"title":"T","questions":[{"type":"short","question":bare}]}');
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : "";
+    }
+    expect(errorMessage).toContain("JSON 문법 오류");
+    expect(errorMessage).toContain("따옴표가 없는 문자열 값");
+    expect(errorMessage).toContain("원문 위치를 제공하지 않았습니다");
+  });
+
+  it("복구 결과도 필수 Quiz 구조와 SVG 보안 검증을 통과해야 함", () => {
+    expect(() => parseExamJson("```json\n{title:'T', questions:[{type:'single', question:'Q',}] }\n```"))
+      .toThrow("choices");
+    expect(() => parseExamJson(String.raw`{"title":"T","questions":[{"type":"short","question":"Q","codeBlocks":[{"language":"svg","code":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><script/></svg>"}]}]}`))
+      .toThrow("안전한 SVG");
+  });
+
+  it.each([
+    ["잘린 문항", String.raw`{"title":"T","questions":[{"type":"short","question":"문항`],
+    ["여러 최상위 객체", String.raw`{"title":"T","questions":[{"type":"short","question":"첫째"}]} {"title":"U","questions":[{"type":"short","question":"둘째"}]}`],
+  ])("내용을 버리거나 채워야 하는 %s 입력은 복구하지 않음", (_label, raw) => {
+    expect(() => parseExamJson(raw)).toThrow("JSON 문법 오류");
+  });
+
   it("문항·코드·선지·답안을 기존 buildAnswerText 형식으로 직렬화", () => {
     const exam: QuizExam = {
       title: "자바 기초",

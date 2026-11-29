@@ -1,4 +1,5 @@
 import { validateQuizSvg } from "./quiz-svg";
+import { repairQuizJson } from "./quiz-json-repair";
 
 export type QuizQuestionType = "single" | "multiple" | "short" | "essay";
 
@@ -119,17 +120,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const REPAIR_ERROR_DETAILS: Record<string, string> = {
+  "생략 기호가 포함된 JSON": "문항 생략 표기가 있어 원본 데이터 보존을 확인할 수 없습니다.",
+  "JSON 이외의 값 표기": "JSON 표준 값이 아닌 토큰을 포함합니다.",
+  "따옴표가 없는 문자열 값": "따옴표가 없는 문자열 값입니다. 해당 값의 따옴표를 확인하세요.",
+  "값이 누락된 JSON 필드": "필드 구분자 뒤에 값이 없습니다.",
+  "끝난 구분자": "마지막 쉼표나 콜론 뒤에 값이 없습니다.",
+  "이어 붙인 문자열": "이어 붙인 문자열은 의미를 추측하지 않고 처리하지 않습니다.",
+  "JSON 객체 바깥의 내용": "단일 JSON 객체 바깥의 문자를 확인하세요.",
+  "닫는 Markdown Fence가 없습니다.": "Markdown 코드블록의 닫는 Fence를 확인하세요.",
+  "문자열 끝에 Escape가 남았습니다.": "문자열 끝의 역슬래시 뒤에 문자가 없습니다.",
+  "Unicode Escape 형식이 올바르지 않습니다.": "Unicode Escape는 16진수 네 자리여야 합니다.",
+  "주석이 닫히지 않아 자동 복구할 수 없습니다.": "닫히지 않은 블록 주석 뒤의 내용은 확인할 수 없습니다.",
+  "문자열이 닫히지 않아 자동 복구할 수 없습니다.": "문자열이 닫히지 않았거나 입력이 잘렸을 수 있습니다.",
+  "복구 결과가 허용 범위를 초과했습니다.": "복구 과정에서 구조가 과도하게 추가되어 처리를 중단했습니다.",
+};
+
 // JSON 문법 오류에서 확인 가능한 행·열 위치 추출
-function syntaxErrorMessage(raw: string, error: unknown) {
+function syntaxErrorMessage(raw: string, error: unknown, offsetAdjustment = 0, detailOverride?: string) {
   const message = error instanceof Error ? error.message : "JSON 형식을 확인할 수 없습니다.";
   const position = message.match(/position\s+(\d+)/i);
-  if (!position) return "JSON 문법 오류: 따옴표, 쉼표, 괄호 짝을 확인하세요.";
+  const detail = detailOverride ?? (/end of json|unexpected end|unterminated/i.test(message)
+    ? "입력이 중간에 끝났거나 문자열·구조가 닫히지 않았습니다."
+    : /escape|unicode/i.test(message)
+      ? "문자열의 Escape 표기가 올바르지 않습니다."
+      : /comma|colon|property/i.test(message)
+        ? "Key·값 사이의 콜론이나 항목 사이의 쉼표를 확인하세요."
+      : "문자열 경계 또는 JSON 구분 기호를 복구할 수 없습니다.");
+  if (!position) return `JSON 문법 오류: ${detail} 브라우저가 원문 위치를 제공하지 않았습니다.`;
 
-  const offset = Number(position[1]);
+  const offset = Number(position[1]) + offsetAdjustment;
   const before = raw.slice(0, offset);
   const line = before.split("\n").length;
   const column = offset - before.lastIndexOf("\n");
-  return `JSON 문법 오류 (${line}행, ${column}열): 입력 위치를 확인하세요.`;
+  return `JSON 문법 오류 (${line}행, ${column}열): ${detail}`;
 }
 
 // 기존 QuizPage JSON 구조와 상세 위치 검증
@@ -258,7 +282,12 @@ export function parseExamJson(rawValue: string): QuizExam {
     const parsed: unknown = JSON.parse(raw);
     data = parsed;
   } catch (error) {
-    throw new Error(syntaxErrorMessage(raw, error));
+    try {
+      data = JSON.parse(repairQuizJson(raw)) as unknown;
+    } catch (repairError) {
+      const detail = repairError instanceof Error ? REPAIR_ERROR_DETAILS[repairError.message] : undefined;
+      throw new Error(syntaxErrorMessage(rawValue, error, rawValue.startsWith("\uFEFF") ? 1 : 0, detail));
+    }
   }
   validateExam(data);
   return data;

@@ -33,6 +33,7 @@ import {
 } from "./quiz-model";
 import {
   createQuizWorkspaceSnapshot,
+  hasQuizJsonChanges,
   hasQuizJsonDraft,
   hasQuizWorkspaceChanges,
   type QuizWorkspaceSnapshot,
@@ -819,7 +820,7 @@ function QuizScreenContent() {
   const quizEnabled = hasTool("QUIZ");
   const [registrationJson, setRegistrationJson] = useState("");
   const [editJsonDraft, setEditJsonDraft] = useState("");
-  const [editJsonError, setEditJsonError] = useState("");
+  const [errorDialog, setErrorDialog] = useState<{ title: string; summary?: string; entries: { name?: string; message: string }[]; edit?: boolean } | null>(null);
   const [editJsonOpen, setEditJsonOpen] = useState(false);
   const [editJsonBusy, setEditJsonBusy] = useState(false);
   const [registrationBusy, setRegistrationBusy] = useState(false);
@@ -1420,8 +1421,8 @@ function QuizScreenContent() {
       registration = parseQuizRegistrationJson(snapshot);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Quiz JSON을 확인하세요.";
-      setRegistrationError(message);
-      notify({ type: "warning", title: "Quiz JSON 확인 필요", message });
+      setErrorDialog({ title: "JSON 등록 실패", entries: [{ message }] });
+      notify({ type: "error", title: "JSON 등록 실패", message: "입력한 JSON을 확인해 주세요." });
       directRegistrationInFlight.current = false;
       setRegistrationBusy(false);
       return;
@@ -1444,13 +1445,12 @@ function QuizScreenContent() {
       const uncertain = caught instanceof ApiNetworkError
         || !(caught instanceof ApiError)
         || caught.status >= 500;
-      setRegistrationError(uncertain
-        ? `${message} 서버 저장 여부를 확인할 수 없습니다. 목록을 확인한 뒤 다시 등록하세요. 재등록 시 중복 생성 가능성이 있습니다.`
-        : message);
+      if (uncertain) setRegistrationError(`${message} 서버 저장 여부를 확인할 수 없습니다. 목록을 확인한 뒤 다시 등록하세요. 재등록 시 중복 생성 가능성이 있습니다.`);
+      else setErrorDialog({ title: "JSON 등록 실패", entries: [{ message }] });
       notify({
         type: "error",
         title: uncertain ? "등록 결과 확인 필요" : "퀴즈 등록 실패",
-        message: uncertain ? `${message} 목록을 확인한 뒤 재등록하세요.` : message,
+        message: uncertain ? `${message} 목록을 확인한 뒤 재등록하세요.` : "입력한 JSON을 확인해 주세요.",
         critical: uncertain,
       });
       if (uncertain) void loadSavedQuizzes();
@@ -1491,6 +1491,8 @@ function QuizScreenContent() {
 
     let refreshList = false;
     let successfulCount = 0;
+    let failedCount = 0;
+    const failures: { name: string; message: string }[] = [];
     try {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index];
@@ -1543,6 +1545,7 @@ function QuizScreenContent() {
           const fatal = uncertain
             || caught instanceof ApiError && [401, 403, 404].includes(caught.status);
           const status = uncertain ? "unknown" : "failed";
+          if (status === "failed") { failedCount += 1; failures.push({ name: item.name, message }); }
           setFileItems((current) => current.map((candidate) => candidate.id === item.id
             ? { ...candidate, status, message: uncertain ? `${message} 서버 저장 여부를 확인할 수 없습니다.` : message }
             : candidate));
@@ -1564,6 +1567,11 @@ function QuizScreenContent() {
       if (successfulCount > 0) {
         setRegistrationSuccess(`${successfulCount}개 퀴즈 등록 완료`);
         notify({ type: "success", title: "파일 등록 완료", message: `${successfulCount}개 퀴즈를 저장했습니다.` });
+      }
+      if (failedCount > 0) {
+        const title = items.length > 1 ? "일부 파일 등록 실패" : "JSON 등록 실패";
+        setErrorDialog({ title, summary: items.length > 1 ? `${items.length}개 파일 중 ${successfulCount}개 등록 완료 · ${failedCount}개 등록 실패` : undefined, entries: failures });
+        notify({ type: "error", title, message: `${failedCount}개 파일을 등록하지 못했습니다.` });
       }
     } finally {
       fileBatchInFlight.current = false;
@@ -1797,7 +1805,6 @@ function QuizScreenContent() {
 
       setQuizJson(saved.quizJson);
       setEditJsonDraft("");
-      setEditJsonError("");
       setEditJsonOpen(false);
       setExam(parsedExam);
       setAnswers(restoredAnswers);
@@ -2203,7 +2210,6 @@ function QuizScreenContent() {
       return;
     }
     setEditJsonDraft(JSON.stringify(quizJson, null, 2));
-    setEditJsonError("");
     setEditJsonOpen(true);
     setSolverMenuOpen(false);
   };
@@ -2212,16 +2218,16 @@ function QuizScreenContent() {
   const saveJsonEdit = async () => {
     if (savedQuizId === null || quizJson === null || editJsonBusy || saveInFlight.current) return;
     let parsedExam: QuizExam;
-    let parsedJson: unknown;
     try {
       parsedExam = parseExamJson(editJsonDraft);
-      parsedJson = JSON.parse(editJsonDraft) as unknown;
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Quiz JSON을 확인하세요.";
-      setEditJsonError(message);
+      setErrorDialog({ title: "JSON 수정 실패", entries: [{ name: savedTitle, message }], edit: true });
+      notify({ type: "error", title: "JSON 수정 실패", message: "입력한 JSON을 확인해 주세요." });
       return;
     }
-    if (!hasQuizJsonDraft(editJsonDraft, quizJson, false)) {
+    const parsedJson: unknown = parsedExam;
+    if (!hasQuizJsonChanges(parsedJson, quizJson)) {
       setEditJsonOpen(false);
       setEditJsonDraft("");
       return;
@@ -2230,7 +2236,6 @@ function QuizScreenContent() {
     const targetId = savedQuizId;
     const ownerId = user.id;
     setEditJsonBusy(true);
-    setEditJsonError("");
     try {
       const saved = await updateQuiz(targetId, { quizJson: parsedJson });
       if (ownerId !== currentUserId.current || targetId !== workspaceStateRef.current.quizId || saved.id !== targetId) return;
@@ -2259,8 +2264,8 @@ function QuizScreenContent() {
       const uncertain = caught instanceof ApiNetworkError
         || !(caught instanceof ApiError)
         || caught.status >= 500;
-      setEditJsonError(`${message}${uncertain ? " 서버 저장 여부를 목록에서 확인한 뒤 다시 시도하세요." : " 기존 답안과 Flag는 유지되었습니다."}`);
-      notify({ type: "error", title: uncertain ? "JSON 수정 결과 확인 필요" : "Quiz JSON 수정 실패", message, critical: uncertain });
+      if (!uncertain) setErrorDialog({ title: "JSON 수정 실패", entries: [{ name: savedTitle, message }], edit: true });
+      notify({ type: "error", title: uncertain ? "JSON 수정 결과 확인 필요" : "JSON 수정 실패", message: uncertain ? `${message} 서버 저장 여부를 목록에서 확인한 뒤 다시 시도하세요.` : "입력한 JSON을 확인해 주세요.", critical: uncertain });
       if (uncertain) void loadSavedQuizzes();
     } finally {
       setEditJsonBusy(false);
@@ -2572,20 +2577,22 @@ function QuizScreenContent() {
                                   <span className={`${styles.quizFileItemName} type-small`} title={item.name}>{item.name}</span>
                                   <span className={`${styles.quizFileItemStatus} type-small`} role="status">{statusLabel}</span>
                                 </div>
-                                {item.message ? <p className={`${styles.quizFileItemMessage} type-small`}>{item.name} — {item.message}</p> : null}
+
                                 {item.status === "unknown" ? (
                                   <p className={`${styles.quizFileItemWarning} type-small`}>목록에서 저장 여부를 확인한 뒤 다시 등록을 선택하세요. 재등록 시 같은 파일이 중복될 수 있습니다.</p>
                                 ) : null}
                               </div>
                               <div className={styles.quizFileItemActions}>
+                                {item.status === "failed" && item.message ? <QuizTooltip label="오류 상세 보기"><button className={styles.quizFileRemove} type="button" aria-label={`오류 상세 보기 ${item.name}`} onClick={() => setErrorDialog({ title: "JSON 등록 실패", entries: [{ name: item.name, message: item.message! }] })}><Eye aria-hidden="true" /></button></QuizTooltip> : null}
                                 {canRetry ? (
                                   <button
                                     className={`${styles.quizFileRetry} type-small`}
                                     type="button"
                                     disabled={fileBatchBusy || registrationBusy}
+                                    aria-label={`${item.status === "unknown" ? "다시 등록" : "다시 시도"} ${item.name}`}
                                     onClick={() => retryFileItem(item.id)}
                                   >
-                                    {item.status === "unknown" ? `다시 등록 ${item.name}` : `다시 시도 ${item.name}`}
+                                    {item.status === "unknown" ? "다시 등록" : "다시 시도"}
                                   </button>
                                 ) : null}
                                 <QuizTooltip label={`파일 항목 제거 ${item.name}`}>
@@ -2923,7 +2930,7 @@ function QuizScreenContent() {
       </DialogFrame>
       <DialogFrame
         variant="admin"
-        open={editJsonOpen}
+        open={editJsonOpen && !errorDialog?.edit}
         compact
         title="Quiz JSON 수정"
         description="저장하면 기존 답안과 설명 요청 Flag가 초기화됩니다. 실패하면 현재 풀이를 유지합니다."
@@ -2931,7 +2938,6 @@ function QuizScreenContent() {
         onClose={editJsonBusy ? () => undefined : () => {
           setEditJsonOpen(false);
           setEditJsonDraft("");
-          setEditJsonError("");
         }}
         closeOnBackdrop={!editJsonBusy}
         closeOnEscape={!editJsonBusy}
@@ -2940,7 +2946,6 @@ function QuizScreenContent() {
             <Button variant="secondary" type="button" disabled={editJsonBusy} onClick={() => {
               setEditJsonOpen(false);
               setEditJsonDraft("");
-              setEditJsonError("");
             }}>취소</Button>
             <Button type="button" busy={editJsonBusy} onClick={() => void saveJsonEdit()}>JSON 수정 저장</Button>
           </>
@@ -2955,12 +2960,36 @@ function QuizScreenContent() {
             disabled={editJsonBusy}
             onChange={(event) => {
               setEditJsonDraft(event.currentTarget.value);
-              setEditJsonError("");
             }}
           />
-          {editJsonError ? <p className={`${styles.inlineError} type-small`} role="alert">{editJsonError}</p> : null}
         </div>
       </DialogFrame>
+      <div className={styles.quizErrorDialog}><DialogFrame
+        variant="admin"
+        open={errorDialog !== null}
+        compact
+        title={errorDialog?.title ?? ""}
+        description={errorDialog?.summary}
+        closeTooltip="오류 상세 닫기"
+        onClose={() => setErrorDialog(null)}
+        footer={<><Button variant="secondary" type="button" onClick={() => void (async () => {
+          if (!errorDialog) return;
+          try {
+            await copyText(errorDialog.entries.map((entry) => [entry.name ? `대상: ${entry.name}` : "", `오류 원인: ${entry.message}`].filter(Boolean).join("\n")).join("\n\n"));
+            notify({ type: "success", title: "복사 완료", message: "오류 상세 내용을 복사했습니다." });
+          } catch {
+            notify({ type: "error", title: "복사 실패", message: "브라우저 권한을 확인하세요." });
+          }
+        })()}>오류 복사</Button><Button type="button" onClick={() => setErrorDialog(null)}>확인</Button></>}
+      >
+        <div className={styles.quizErrorDetails}>
+          {errorDialog?.entries.map((entry, index) => <div key={index}>
+            {entry.name ? <p>대상: {entry.name}</p> : null}
+            {entry.message.match(/\((\d+행, \d+열)\)/)?.[1] ? <p>오류 위치: {entry.message.match(/\((\d+행, \d+열)\)/)?.[1]}</p> : null}
+            <p>오류 원인: <span className={styles.quizDangerText}>{entry.message}</span></p>
+          </div>)}
+        </div>
+      </DialogFrame></div>
       <ConfirmDialog
         variant="admin"
         open={confirmation !== null}
