@@ -81,8 +81,8 @@ class PortfolioApplicationTests extends PostgresIntegrationTest {
                   AND table_name <> 'flyway_schema_history'
                 """, Integer.class);
 
-        assertThat(flyway.info().applied()).hasSize(4);
-        assertThat(flyway.info().current().getDescription()).isEqualTo("add quiz explanation requests");
+        assertThat(flyway.info().applied()).hasSize(5);
+        assertThat(flyway.info().current().getDescription()).isEqualTo("quiz subject visibility");
         assertThat(tableCount).isEqualTo(24);
         assertThat(jdbcTemplate.queryForObject("SHOW TIME ZONE", String.class)).isEqualTo("Asia/Seoul");
         assertThat(jdbcTemplate.queryForObject("SHOW server_encoding", String.class)).isEqualTo("UTF8");
