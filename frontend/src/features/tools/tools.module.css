@@ -2578,6 +2578,14 @@
   background: var(--bg-base);
 }
 
+/* SVG 원본 비율 보존과 좁은 화면 미리보기 */
+.svgToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); padding: var(--space-8); }
+.svgToolbar span { flex: 1; }
+.svgPreview { display: block; width: 100%; border: 0; background: var(--bg-surface); cursor: zoom-in; }
+.svgImage { display: block; max-width: 100%; height: auto; margin: auto; }
+.svgZoomArea { overflow: auto; max-height: 70vh; }
+.svgImageZoom { max-width: none; }
+
 .codeLabel {
   padding: var(--space-8) var(--space-12);
   border-bottom: 1px solid var(--border-default);

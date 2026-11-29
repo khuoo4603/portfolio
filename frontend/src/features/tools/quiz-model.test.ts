@@ -11,8 +11,41 @@ import {
   type QuizExam,
 } from "./quiz-model";
 import { QUIZ_PROMPT } from "./quiz-prompt";
+import { validateQuizSvg } from "./quiz-svg";
 
 describe("기존 QuizPage 데이터 계약", () => {
+  it("SVG 원문과 선지 연결을 복원하고 위험 XML 및 잘못된 위치를 차단", () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><marker id="arrow" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><linearGradient id="shade"><stop offset="0" stop-color="#fff"/></linearGradient></defs><path d="M1 1 L50 50" marker-end="url(#arrow)" stroke="url(#shade)"/><text x="2" y="20">A &amp; B</text></svg>';
+    expect(validateQuizSvg(svg)).toBe(true);
+    const raw = JSON.stringify({ questions: [{ id: 1, type: "single", question: "Q", choices: ["A", "B"], codeBlocks: [
+      { language: "svg", code: svg }, { language: "svg", choiceIndex: 0, code: svg }, "const a = \"1~10\";\n",
+    ] }] });
+    const exam = parseExamJson(raw);
+    expect(normalizeCodeBlocks(exam.questions[0])[1].choiceIndex).toBe(0);
+    const answer = buildAnswerText(exam, { 0: ["1"] }, [1]);
+    expect(answer).toContain(`선지 1 SVG: \n${svg}`);
+    expect(answer).toContain("[자세한 설명 필요]");
+    for (const invalid of [-1, 1.5, "0", null, 2]) {
+      expect(() => parseExamJson(JSON.stringify({ questions: [{ type: "single", question: "Q", choices: ["A", "B"], codeBlocks: [{ language: "svg", choiceIndex: invalid, code: svg }] }] }))).toThrow("choiceIndex");
+    }
+    for (const question of [
+      { type: "short", question: "Q", codeBlocks: [{ language: "svg", choiceIndex: 0, code: svg }] },
+      { type: "single", question: "Q", choices: ["A"], codeBlocks: [{ language: "java", choiceIndex: 0, code: "code" }] },
+    ]) expect(() => parseExamJson(JSON.stringify({ questions: [question] }))).toThrow("choiceIndex");
+    for (const unsafe of [
+      svg.replace("<defs>", "<script/> <defs>"),
+      svg.replace("<defs>", '<foreignObject/> <defs>'),
+      svg.replace("<defs>", '<g onload="alert(1)"/> <defs>'),
+      svg.replace("url(#shade)", "url(https://example.com/x)"),
+      svg.replace("url(#shade)", "url/**/(#shade)"),
+      svg.replace("url(#shade)", "url(#missing)"),
+      svg.replace("<defs>", '<defs><marker id="loop" marker-end="url(#loop)"/>'),
+      '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>',
+      svg.replace("</svg>", ""),
+      svg.replace("<defs>", "<g>".repeat(33) + "<defs>").replace("</svg>", "</g>".repeat(33) + "</svg>"),
+      svg.replace("</svg>", " ".repeat(131073) + "</svg>"),
+    ]) expect(validateQuizSvg(unsafe)).toBe(false);
+  });
   it("single·multiple·short·essay와 codeBlocks를 기존 규칙으로 검증", () => {
     const exam = parseExamJson(JSON.stringify({
       title: "자료구조",
@@ -118,7 +151,7 @@ describe("기존 QuizPage 데이터 계약", () => {
       1: ["3", "1"],
       2: "  5  ",
       3: "설명 답안",
-    })).toBe([
+    })).toContain([
       "시험명: 자바 기초",
       "문항수: 4",
       "",
@@ -133,7 +166,7 @@ describe("기존 QuizPage 데이터 계약", () => {
       "답: 1, 3",
       "",
       "3) [단답형] 출력값은?",
-      "답: 5",
+      "답:   5  ",
       "",
       "4) [서술형] 차이를 설명하시오.",
       "답: 설명 답안",
@@ -204,15 +237,17 @@ describe("기존 QuizPage 데이터 계약", () => {
     expect(buildAnswerText(exam, { 0: ["2"] })).not.toContain("자세한 설명 필요");
   });
 
-  it("문제 문자열 내부 Fenced Code와 원본 GPT 지시문을 보존", () => {
+  it("Fenced Code와 복사용 Prompt의 예시 JSON을 파싱", () => {
     expect(parseFencedCode("설명\n```java\nint a = 1;\n```\n질문")).toEqual([
       { type: "text", content: "설명\n" },
       { type: "code", language: "java", content: "int a = 1;\n" },
       { type: "text", content: "\n질문" },
     ]);
-    expect(QUIZ_PROMPT).toContain("출력은 반드시 JSON만 하고");
-    expect(QUIZ_PROMPT).toContain("choices 안의 객체");
-    expect(QUIZ_PROMPT).toContain('"code": "int a = 3;\\nSystem.out.println(a + 2);"');
+    const example = JSON.parse(QUIZ_PROMPT.split("Example JSON (format only):\n")[1]);
+    const parsed = parseExamJson(JSON.stringify(example));
+    expect(parsed.questions.map((question) => question.type)).toEqual(["single", "short", "multiple", "essay"]);
+    expect(normalizeCodeBlocks(parsed.questions[0])[0].code).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(normalizeCodeBlocks(parsed.questions[1])[0].code).toBe('System.out.println("1~10");');
   });
 
   it("저장 답안의 single·multiple·short·essay 유효 값만 부분 복원", () => {

@@ -534,7 +534,9 @@ describe("Quiz 저장 Workspace", () => {
     Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
     render(<QuizScreen />);
     fireEvent.click(screen.getByRole("button", { name: "GPT 문제 생성 지시문 복사" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("출력은 반드시 JSON만 하고")));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const copiedPrompt = String(writeText.mock.calls[0][0]);
+    expect(JSON.parse(copiedPrompt.split("Example JSON (format only):\n")[1]).questions).toHaveLength(4);
     await loadJson();
 
     expect(screen.getByText("Main.java")).toBeInTheDocument();

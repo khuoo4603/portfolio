@@ -39,6 +39,7 @@ import {
 } from "./quiz-workspace";
 import { formatQuizError } from "./quiz-errors";
 import { QUIZ_PROMPT } from "./quiz-prompt";
+import { validateQuizSvg } from "./quiz-svg";
 import {
   createQuiz,
   createQuizSubject,
@@ -172,6 +173,47 @@ async function copyText(text: string) {
   }
 }
 
+// 검증된 SVG의 이미지 미리보기와 원문 복사
+function SvgBlock({ code, label }: { code: string; label: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [showCode, setShowCode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const [error, setError] = useState(false);
+  const { notify } = useNotification();
+  useEffect(() => {
+    if (!validateQuizSvg(code)) return;
+    const next = URL.createObjectURL(new Blob([code], { type: "image/svg+xml" }));
+    let active = true;
+    void Promise.resolve().then(() => { if (active) setUrl(next); });
+    return () => { active = false; URL.revokeObjectURL(next); };
+  }, [code]);
+  const copy = async () => {
+    try {
+      await copyText(code);
+      notify({ type: "success", title: "복사 완료", message: "SVG 원본을 복사했습니다." });
+    } catch {
+      notify({ type: "error", title: "복사 실패", message: "SVG 원본을 복사하지 못했습니다." });
+    }
+  };
+  const preview = url && !error ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img className={`${styles.svgImage} ${zoom && expanded ? styles.svgImageZoom : ""}`} src={url} alt={label || "SVG 도형"} onError={() => setError(true)} />
+  ) : <p role="status">안전하지 않거나 표시할 수 없는 SVG입니다.</p>;
+  return <div className={styles.codeWrap}>
+    <div className={styles.svgToolbar}>
+      <span className="type-small">{label || "SVG"}</span>
+      <button type="button" onClick={() => setShowCode((value) => !value)}>{showCode ? "이미지 보기" : "코드 보기"}</button>
+      <button type="button" onClick={() => void copy()}>원본 복사</button>
+      <button type="button" disabled={!url || error} onClick={() => { setZoom(false); setExpanded(true); }}>확대</button>
+    </div>
+    {showCode ? <pre className={`${styles.codeBlock} type-small`}>{code}</pre> : <button type="button" className={styles.svgPreview} onClick={() => { setZoom(false); setExpanded(true); }} disabled={!url || error}>{preview}</button>}
+    <DialogFrame open={expanded} title={label || "SVG 확대"} onClose={() => setExpanded(false)} footer={<Button type="button" onClick={() => setZoom((value) => !value)}>{zoom ? "화면에 맞춤" : "원본 확대"}</Button>}>
+      <div className={styles.svgZoomArea}>{preview}</div>
+    </DialogFrame>
+  </div>;
+}
+
 // 문제 문자열과 명시적 codeBlocks의 독립 Scroll 렌더링
 function QuestionContent({
   question,
@@ -197,8 +239,8 @@ function QuestionContent({
         )
       ))}
 
-      {normalizeCodeBlocks(question).map((block, index) => (
-        <div className={styles.codeWrap} key={`${block.key}-${index}`}>
+      {normalizeCodeBlocks(question).filter((block) => block.choiceIndex === undefined).map((block, index) => (
+        block.language === "svg" ? <SvgBlock key={`${block.key}-${index}-${block.code}`} code={block.code} label={block.label} /> : <div className={styles.codeWrap} key={`${block.key}-${index}`}>
           {block.label ? <div className={`${styles.codeLabel} type-small`}>{block.label}</div> : null}
           <pre className={`${styles.codeBlock} type-small`}>{block.code}</pre>
         </div>
@@ -263,7 +305,8 @@ function QuestionCard({
             const checked = selected.includes(value);
 
             return (
-              <label className={styles.choiceItem} key={`${index}-${choiceIndex}`}>
+              <div key={`${index}-${choiceIndex}`}>
+              <label className={styles.choiceItem}>
                 <input
                   type={question.type === "multiple" ? "checkbox" : "radio"}
                   name={`question_${index}`}
@@ -281,6 +324,8 @@ function QuestionCard({
                 />
                 <span className="type-body">{choiceIndex + 1}. {choice}</span>
               </label>
+              {normalizeCodeBlocks(question).filter((block) => block.choiceIndex === choiceIndex).map((block, blockIndex) => <SvgBlock key={`${block.key}-${blockIndex}-${block.code}`} code={block.code} label={block.label} />)}
+              </div>
             );
           })}
         </div>

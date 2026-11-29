@@ -1,9 +1,13 @@
+import { validateQuizSvg } from "./quiz-svg";
+
 export type QuizQuestionType = "single" | "multiple" | "short" | "essay";
 
 export type QuizCodeBlock = string | {
   id?: string | number;
   label?: string;
   code: string;
+  language?: string;
+  choiceIndex?: number;
 };
 
 export type QuizQuestion = {
@@ -49,6 +53,8 @@ export type NormalizedCodeBlock = {
   label: string;
   code: string;
   key: string;
+  language?: string;
+  choiceIndex?: number;
 };
 
 export type QuestionPart = {
@@ -72,6 +78,8 @@ export function normalizeCodeBlocks(question: QuizQuestion): NormalizedCodeBlock
         label: block && block.label ? String(block.label) : "",
         code: block && block.code ? String(block.code) : "",
         key: block && block.id ? String(block.id) : `field_${index}`,
+        ...(block?.language !== undefined ? { language: block.language } : {}),
+        ...(block?.choiceIndex !== undefined ? { choiceIndex: block.choiceIndex } : {}),
       });
     });
   }
@@ -175,6 +183,17 @@ function validateQuestion(value: unknown, index: number, ids: Set<string>): asse
     if (invalidCodeBlock) {
       throw new Error(`${path}.codeBlocks: ${number}번 문항의 codeBlocks 형식이 올바르지 않습니다.`);
     }
+    value.codeBlocks.forEach((block, blockIndex) => {
+      if (!isRecord(block)) return;
+      const blockPath = `${path}.codeBlocks[${blockIndex}]`;
+      if (block.language !== undefined && typeof block.language !== "string") throw new Error(`${blockPath}.language: 언어 문자열이 필요합니다.`);
+      if ("choiceIndex" in block && (block.language !== "svg" || !Array.isArray(value.choices)
+        || typeof block.choiceIndex !== "number" || !Number.isInteger(block.choiceIndex)
+        || block.choiceIndex < 0 || block.choiceIndex >= value.choices.length)) {
+        throw new Error(`${blockPath}.choiceIndex: 유효한 SVG 선지 위치가 필요합니다.`);
+      }
+      if (block.language === "svg" && !validateQuizSvg(block.code as string)) throw new Error(`${blockPath}.code: 안전한 SVG가 필요합니다.`);
+    });
   }
 
   if (value.rows !== undefined && (typeof value.rows !== "number" || !Number.isFinite(value.rows))) {
@@ -202,6 +221,13 @@ function validateExam(value: unknown): asserts value is QuizExam {
 
   const ids = new Set<string>();
   value.questions.forEach((question, index) => validateQuestion(question, index, ids));
+  let svgBytes = 0;
+  for (const question of value.questions as QuizQuestion[]) {
+    for (const block of question.codeBlocks ?? []) {
+      if (typeof block !== "string" && block.language === "svg") svgBytes += new TextEncoder().encode(block.code).length;
+    }
+  }
+  if (svgBytes > 1048576) throw new Error("questions: SVG 전체 크기가 너무 큽니다.");
 }
 
 // 브라우저 JSON 파일의 UTF-8 디코딩과 잘못된 바이트 오류 분리
@@ -266,7 +292,7 @@ function answerValue(question: QuizQuestion, value: string | string[] | undefine
       : "";
   }
 
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" && value.trim() ? value : "";
 }
 
 // 실제 ID와 ID가 없는 문항의 위치 식별자 구분
@@ -412,9 +438,9 @@ export function buildAnswerText(
     const explanationMarker = explanationRequested ? " [자세한 설명 필요]" : "";
     lines.push(`${index + 1}) [${getTypeLabel(question.type)}] ${question.question || ""}`);
 
-    normalizeCodeBlocks(question).forEach((block) => {
-      if (block.label) {
-        lines.push(`코드: ${block.label}`);
+    normalizeCodeBlocks(question).filter((block) => block.choiceIndex === undefined).forEach((block) => {
+      if (block.label || block.language === "svg") {
+        lines.push(`${block.language === "svg" ? "본문 SVG" : "코드"}: ${block.label}`);
       }
       lines.push(block.code || "");
     });
@@ -427,6 +453,10 @@ export function buildAnswerText(
         .map((choice, choiceIndex) => `${choiceIndex + 1}.${choice}`)
         .join(" / ");
       lines.push(`선지: ${choiceText}`);
+      normalizeCodeBlocks(question).filter((block) => block.choiceIndex !== undefined).forEach((block) => {
+        lines.push(`선지 ${block.choiceIndex! + 1} SVG: ${block.label}`);
+        lines.push(block.code);
+      });
       lines.push(`답: ${answer || "-"}${explanationMarker}`);
     }
 
@@ -440,6 +470,8 @@ export function buildAnswerText(
   if (requested.size > 0) {
     lines.push("[자세한 설명 필요] 문항은 정답 여부와 무관하게 핵심 개념, 정답 근거, 풀이 과정 및 필요한 경우 선지별 판단 근거까지 자세히 설명해 주세요.");
   }
+
+  lines.push("채점은 제공한 노트와 문제의 조건을 우선하고, 단답형은 의미가 같은 한국어·영어·동의어와 대소문자·띄어쓰기 차이를 인정해 주세요. 약어·명령어·코드 등 정확한 표기가 요구된 경우에는 그 조건을 적용해 주세요. 서술형은 개념과 근거를 평가하고, 복수 정답이나 출제 오류가 있으면 이를 밝혀 주세요. 제공되지 않은 노트 내용을 만들지 말고, SVG는 표시된 문항과 선지 번호 및 원본 XML을 기준으로 해석해 주세요.");
 
   return lines.join("\n");
 }

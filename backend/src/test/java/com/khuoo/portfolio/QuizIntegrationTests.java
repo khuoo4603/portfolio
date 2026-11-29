@@ -713,6 +713,49 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         assertThat(quizSubjectId(quiz)).isEqualTo(subject);
     }
 
+    // SVG JSONB 원문과 선지 위치 보존 및 위험 XML 차단 검증
+    @Test
+    void svgBlocksPreserveSourceAndRejectUnsafeInput() throws Exception {
+        String svg = """
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><marker id="arrow" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><linearGradient id="shade"><stop offset="0" stop-color="#fff"/></linearGradient></defs><path d="M1 1 L50 50" marker-end="url(#arrow)" stroke="url(#shade)"/><text x="2" y="20">A &amp; B</text></svg>
+                """.strip();
+        String encoded = objectMapper.writeValueAsString(svg);
+        String quizJson = "{\"questions\":[{\"id\":1,\"type\":\"single\",\"question\":\"Q\",\"choices\":[\"A\",\"B\"],\"codeBlocks\":[{\"language\":\"svg\",\"code\":" + encoded + "},{\"language\":\"svg\",\"choiceIndex\":0,\"code\":" + encoded + "}]}]}";
+        Long quizId = responseId(createQuiz(createBody("SVG", quizJson, null), user(), true).andExpect(status().isCreated()).andReturn());
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"responseJson\":{\"0\":[\"1\"]},\"explanationRequests\":[1]}"))
+                .andExpect(status().isOk());
+        MvcResult read = mockMvc.perform(get(QUIZZES_PATH + "/" + quizId).with(user())).andExpect(status().isOk()).andReturn();
+        var stored = objectMapper.readTree(read.getResponse().getContentAsString()).get("quizJson").get("questions").get(0).get("codeBlocks");
+        assertThat(stored.get(0).get("code").stringValue()).isEqualTo(svg);
+        assertThat(stored.get(1).get("choiceIndex").intValue()).isZero();
+        for (String invalid : List.of("-1", "1.5", "\"0\"", "null", "2")) {
+            String bad = quizJson.replace("\"choiceIndex\":0", "\"choiceIndex\":" + invalid);
+            createQuiz(createBody("bad", bad, null), user(), true).andExpect(status().isBadRequest());
+        }
+        createQuiz(createBody("bad", quizJson.replace("\"language\":\"svg\",\"choiceIndex\":0", "\"language\":\"java\",\"choiceIndex\":0"), null), user(), true)
+                .andExpect(status().isBadRequest());
+        createQuiz(createBody("bad", "{\"questions\":[{\"type\":\"short\",\"question\":\"Q\",\"codeBlocks\":[{\"language\":\"svg\",\"choiceIndex\":0,\"code\":" + encoded + "}]}]}", null), user(), true)
+                .andExpect(status().isBadRequest());
+        for (String unsafe : List.of(svg.replace("<defs>", "<script/><defs>"), svg.replace("<defs>", "<foreignObject/><defs>"),
+                svg.replace("<defs>", "<g onload=\"alert(1)\"/><defs>"), svg.replace("url(#shade)", "url(https://example.com/x)"),
+                svg.replace("url(#shade)", "url/**/(#shade)"), svg.replace("url(#shade)", "url(#missing)"),
+                svg.replace("<defs>", "<defs><marker id=\"loop\" marker-end=\"url(#loop)\"/>"),
+                svg.replace("<defs>", "<g>".repeat(33) + "<defs>").replace("</svg>", "</g>".repeat(33) + "</svg>"),
+                svg.replace("</svg>", " ".repeat(131073) + "</svg>"),
+                "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/>",
+                svg.replace("</svg>", ""))) {
+            String bad = quizJson.replace(encoded, objectMapper.writeValueAsString(unsafe));
+            mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"quizJson\":" + bad + "}"))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(quizCount(quizId)).isOne();
+        assertThat(explanationRequestsJson(quizId)).isEqualTo("[1]");
+        assertThat(jdbcTemplate.queryForObject("SELECT response_json->'0'->>0 FROM tool_quizzes WHERE id=?", String.class, quizId)).isEqualTo("1");
+        assertThat(jdbcTemplate.queryForObject("SELECT quiz_json->'questions'->0->'codeBlocks'->0->>'code' FROM tool_quizzes WHERE id=?", String.class, quizId)).isEqualTo(svg);
+    }
+
     private ResultActions createQuiz(String body, RequestPostProcessor principal, boolean withCsrf)
             throws Exception {
         var request = post(QUIZZES_PATH).with(principal)
