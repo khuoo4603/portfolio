@@ -3,6 +3,7 @@ package com.khuoo.portfolio.tool.service;
 import com.khuoo.portfolio.authentication.security.AccountPrincipal;
 import com.khuoo.portfolio.common.error.ApiException;
 import com.khuoo.portfolio.common.error.ErrorCode;
+import com.khuoo.portfolio.common.error.FieldErrorResponse;
 import com.khuoo.portfolio.common.util.PortfolioConstants;
 import com.khuoo.portfolio.common.validation.PatchValues;
 import com.khuoo.portfolio.tool.domain.ToolQuiz;
@@ -23,6 +24,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Objects;
+import com.khuoo.portfolio.tool.domain.ToolQuizSubject;
 
 // 현재 Session 계정의 저장 Quiz CRUD와 소유권 검증
 @Service
@@ -55,6 +59,7 @@ public class QuizService {
     @Transactional
     public QuizResponse create(QuizCreateRequest request, AccountPrincipal currentAccount) {
         toolService.requireEnabled(PortfolioConstants.ToolKey.QUIZ);
+        List<ToolQuizSubject> subjects = quizSubjectRepository.lockSubjects(currentAccount.id());
         quizJsonValidator.validate(request.quizJson());
         JsonNode explanationRequests = request.explanationRequests();
         if (explanationRequests == null || explanationRequests.isNull()) {
@@ -68,7 +73,7 @@ public class QuizService {
                 storedJson(request.quizJson()),
                 storedNullableJson(request.responseJson()),
                 storedJson(explanationRequests),
-                subjectId(request.subjectId(), currentAccount.id())
+                subjectId(request.subjectId(), subjects, null)
         );
         return response(toolRepository.saveQuiz(quiz));
     }
@@ -83,6 +88,8 @@ public class QuizService {
     @Transactional
     public QuizResponse update(Long quizId, QuizUpdateRequest request, AccountPrincipal currentAccount) {
         toolService.requireEnabled(PortfolioConstants.ToolKey.QUIZ);
+        // 과목 삭제와 Quiz 이동의 잠금 순서 일치
+        List<ToolQuizSubject> subjects = quizSubjectRepository.lockSubjects(currentAccount.id());
         ToolQuiz quiz = toolRepository.findOwnedQuizForUpdate(quizId, currentAccount.id())
                 .orElseThrow(() -> new ApiException(ErrorCode.QUIZ_NOT_FOUND));
         PatchValues.requireAny(
@@ -114,7 +121,7 @@ public class QuizService {
             explanationRequests = quiz.getExplanationRequests();
         }
         Long subjectId = PatchValues.present(request.subjectId())
-                ? subjectId(request.subjectId(), currentAccount.id())
+                ? subjectId(request.subjectId(), subjects, quiz.getSubjectId())
                 : quiz.getSubjectId();
 
         quiz.update(title, quizJson, responseJson, explanationRequests, subjectId, now());
@@ -176,23 +183,27 @@ public class QuizService {
         return OffsetDateTime.now(SERVICE_ZONE);
     }
 
-    private Long subjectId(Long subjectId, Long accountId) {
+    private Long subjectId(Long subjectId, List<ToolQuizSubject> subjects, Long currentId) {
         if (subjectId == null) {
             return null;
         }
-        return quizSubjectRepository.findOwned(subjectId, accountId)
-                .map(subject -> subject.getId())
+        ToolQuizSubject subject = subjects.stream().filter(item -> item.getId().equals(subjectId)).findFirst()
                 .orElseThrow(() -> new ApiException(ErrorCode.QUIZ_SUBJECT_NOT_FOUND));
+        if (subject.isHidden() && !Objects.equals(subjectId, currentId)) {
+            throw new ApiException(ErrorCode.QUIZ_SUBJECT_HIDDEN,
+                    List.of(new FieldErrorResponse("subjectId", "숨긴 과목은 선택할 수 없습니다.")));
+        }
+        return subjectId;
     }
 
-    private Long subjectId(JsonNode value, Long accountId) {
+    private Long subjectId(JsonNode value, List<ToolQuizSubject> subjects, Long currentId) {
         if (value.isNull()) {
             return null;
         }
         if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {
             throw new ApiException(ErrorCode.COMMON_VALIDATION_ERROR);
         }
-        return subjectId(value.longValue(), accountId);
+        return subjectId(value.longValue(), subjects, currentId);
     }
 
     private OffsetDateTime kst(OffsetDateTime value) {

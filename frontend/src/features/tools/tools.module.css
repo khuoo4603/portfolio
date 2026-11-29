@@ -1454,6 +1454,43 @@
   transition: background var(--motion-duration-160) var(--motion-easing-default);
 }
 
+.hiddenSubjectRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: var(--space-8);
+}
+
+.hiddenSubjectName {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--space-32);
+  padding-inline: var(--space-4);
+  color: var(--text-secondary);
+}
+
+.hiddenSubjectRestore {
+  min-height: var(--space-32);
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-value-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.hiddenSubjectRestore:hover,
+.hiddenSubjectRestore:focus-visible {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.hiddenSubjectRestore:disabled { opacity: 0.5; cursor: default; }
+
 .subjectRow:hover,
 .subjectRow:focus-within,
 .subjectRowMenuOpen {
@@ -1673,7 +1710,9 @@
   }
 
   .savedQuizItem:hover .savedQuizTitle[data-overflow="true"],
-  .savedQuizItem:focus-within .savedQuizTitle[data-overflow="true"] {
+  .savedQuizItem:focus-within .savedQuizTitle[data-overflow="true"],
+  .hiddenSubjectRow:hover .savedQuizTitle[data-overflow="true"],
+  .hiddenSubjectRow:focus-within .savedQuizTitle[data-overflow="true"] {
     transform: translateX(calc(var(--quiz-title-overflow, 0px) * -1));
     transition-duration: var(--quiz-title-slide-duration, 2500ms);
     transition-timing-function: linear;
@@ -2578,6 +2617,33 @@
   background: var(--bg-base);
 }
 
+/* SVG 원본 비율 보존과 좁은 화면 미리보기 */
+.svgToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); padding: var(--space-8); }
+.svgToolbar > span:first-child { flex: 1; }
+.svgBlock { width: min(100%, var(--svg-width, 300px)); min-width: 0; max-width: 100%; justify-self: start; overflow: visible; }
+.svgBodyBlock { --svg-height-limit: 300px; max-width: min(560px, 100%); }
+.svgChoiceBlock { --svg-height-limit: 180px; max-width: min(360px, 100%); }
+.svgPreview { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 0; border: 0; background: var(--bg-surface); cursor: zoom-in; }
+.svgImage { display: block; max-width: 100%; height: auto; margin: auto; }
+.svgPreview .svgImage { width: 100%; height: auto; max-height: var(--svg-height-limit); object-fit: contain; }
+.svgBlock .svgSourceCode { min-width: 0; max-width: 100%; max-height: 320px; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.svgZoomArea { overflow: auto; max-height: 70vh; }
+.svgImageZoom { max-width: none; }
+
+/* Quiz 전용 삭제 경고와 미저장 확인 간격 */
+.quizDeleteContent { display: grid; gap: var(--space-12); }
+.quizDeleteContent p { margin: 0; }
+.quizDeleteOption { display: flex; align-items: center; gap: var(--space-8); margin-top: var(--space-12); }
+.quizDeleteOption input { accent-color: var(--quiz-flag-red); }
+.quizDangerText { color: var(--quiz-flag-red); }
+.quizPage .quizDangerButton { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+.quizPage .quizDangerOutline { background: transparent; border-color: var(--quiz-flag-red); color: var(--quiz-flag-red); }
+.quizPage .quizDangerOutline:hover:not(:disabled) { background: color-mix(in srgb, var(--quiz-flag-red) 10%, transparent); }
+.quizPage .quizPrimaryButton { background: var(--text-heading); border-color: var(--text-heading); color: var(--bg-surface); }
+.quizPage .quizPrimaryButton:hover:not(:disabled) { background: var(--text-primary); }
+.quizGuardDialog :global([role="dialog"]) > header p { margin-top: var(--space-12); }
+.quizGuardDialog :global([role="dialog"]) > footer { padding-top: var(--space-16); }
+
 .codeLabel {
   padding: var(--space-8) var(--space-12);
   border-bottom: 1px solid var(--border-default);
@@ -2604,29 +2670,35 @@
 }
 
 .choiceItem {
+  min-width: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-value-sm);
+  background: var(--bg-input);
+}
+
+.choiceLabel {
   display: flex;
   min-width: 0;
   align-items: flex-start;
   gap: var(--space-12);
   padding: var(--space-12);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-value-sm);
-  background: var(--bg-input);
   cursor: pointer;
 }
+
+.choiceSvgContent { display: grid; min-width: 0; justify-items: start; gap: var(--space-8); padding: 0 var(--space-12) var(--space-12); }
 
 .choiceItem:has(input:checked) {
   border-color: var(--border-accent);
   background: color-mix(in srgb, var(--bg-input) 78%, var(--accent-soft));
 }
 
-.choiceItem input {
+.choiceLabel input {
   flex: none;
   margin-top: var(--space-4);
   accent-color: var(--accent-primary);
 }
 
-.choiceItem span {
+.choiceLabel span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -3102,6 +3174,10 @@
 }
 
 @media (max-width: 767px) {
+  .svgBlock { width: min(100%, var(--svg-mobile-width, 300px)); }
+  .svgBodyBlock { --svg-height-limit: 240px; }
+  .svgChoiceBlock { --svg-height-limit: 160px; }
+  .svgBlock .svgSourceCode { max-height: 240px; }
   .quizHistory {
     width: min(280px, calc(100vw - var(--space-32)));
   }
@@ -3328,3 +3404,9 @@
 .quizPageHeader { border-bottom: 0; padding-bottom: 0; }
 .collapsedHistoryToggle { position: fixed; z-index: 20; top: calc(var(--portfolio-header-height) + var(--space-16)); left: var(--space-8); }
 .quizLayoutCollapsed .quizMain { padding-left: var(--space-64); }
+
+/* 오류 상세의 배치별 스크롤과 버튼 간격 */
+.quizErrorDetails { display: grid; gap: var(--space-16); max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.quizErrorDetails p { margin: 0 0 var(--space-8); }
+.quizErrorDialog :global([role="dialog"]) > header p { margin-top: var(--space-12); }
+.quizErrorDialog :global([role="dialog"]) > footer { padding-top: var(--space-16); }

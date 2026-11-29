@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // Monitoring Fresh Baseline 검증
 class MonitoringMigrationTests {
@@ -30,7 +31,7 @@ class MonitoringMigrationTests {
                     """);
         }
 
-        assertThat(flyway(schema, null).migrate().migrationsExecuted).isEqualTo(2);
+        assertThat(flyway(schema, null).migrate().migrationsExecuted).isEqualTo(3);
 
         try (Connection connection = connection(schema); Statement statement = connection.createStatement()) {
             try (ResultSet settings = statement.executeQuery("""
@@ -87,6 +88,35 @@ class MonitoringMigrationTests {
         }
 
         assertThat(flyway(schema, null).migrate().migrationsExecuted).isZero();
+    }
+
+    // V4 데이터의 보존 및 계정 불일치 마이그레이션 거부 검증
+    @Test
+    void quizSubjectUpgradePreservesDataAndRejectsCrossAccount() throws SQLException {
+        String schema = "quiz_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        flyway(schema, "4").migrate();
+        try (Connection connection = connection(schema); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO tool_quiz_subjects (id, account_id, name) VALUES (1, 10, 'subject')");
+            statement.executeUpdate("INSERT INTO tool_quizzes (id, account_id, title, quiz_json, response_json, explanation_requests, subject_id) VALUES (1, 10, 'quiz', '{}', '{\"1\":\"A\"}', '[1]', 1)");
+            statement.executeUpdate("INSERT INTO tool_quizzes (id, account_id, title, quiz_json, subject_id) VALUES (2, 20, 'foreign', '{}', 1)");
+        }
+        assertThatThrownBy(() -> flyway(schema, null).migrate()).isInstanceOf(org.flywaydb.core.api.FlywayException.class);
+        try (Connection connection = connection(schema); Statement statement = connection.createStatement()) {
+            try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM tool_quizzes")) {
+                rows.next();
+                assertThat(rows.getInt(1)).isEqualTo(2);
+            }
+            statement.executeUpdate("DELETE FROM tool_quizzes WHERE id = 2");
+        }
+        assertThat(flyway(schema, null).migrate().migrationsExecuted).isOne();
+        try (Connection connection = connection(schema); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT s.hidden, q.subject_id, q.response_json->>'1', q.explanation_requests::text FROM tool_quiz_subjects s JOIN tool_quizzes q ON q.subject_id=s.id")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getBoolean(1)).isFalse();
+            assertThat(rows.getLong(2)).isEqualTo(1);
+            assertThat(rows.getString(3)).isEqualTo("A");
+            assertThat(rows.getString(4)).isEqualTo("[1]");
+        }
     }
 
     private Flyway flyway(String schema, String target) {

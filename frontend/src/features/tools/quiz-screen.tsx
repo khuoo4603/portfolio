@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowUp, ChevronDown, ChevronRight, Copy, Eraser, Eye, Flag, Folder, FolderOpen, Home, LayoutList, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Save, Upload, X } from "lucide-react";
-import { Children, cloneElement, type ChangeEvent, type DragEvent, type ReactElement, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowUp, ChevronDown, ChevronRight, CodeXml, Copy, Eraser, Eye, Flag, Folder, FolderOpen, Home, Image as ImageIcon, LayoutList, Maximize2, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Save, Upload, X } from "lucide-react";
+import { Children, cloneElement, type ChangeEvent, type CSSProperties, type DragEvent, type ReactElement, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
@@ -33,12 +33,14 @@ import {
 } from "./quiz-model";
 import {
   createQuizWorkspaceSnapshot,
+  hasQuizJsonChanges,
   hasQuizJsonDraft,
   hasQuizWorkspaceChanges,
   type QuizWorkspaceSnapshot,
 } from "./quiz-workspace";
 import { formatQuizError } from "./quiz-errors";
 import { QUIZ_PROMPT } from "./quiz-prompt";
+import { getQuizSvgSize, validateQuizSvg } from "./quiz-svg";
 import {
   createQuiz,
   createQuizSubject,
@@ -80,6 +82,7 @@ type PendingNavigation = {
   href: string;
   resume?: () => void;
   cancel?: (reason: DOMException) => void;
+  deferDiscard?: boolean;
 };
 
 type QuizGuardState = {
@@ -172,6 +175,58 @@ async function copyText(text: string) {
   }
 }
 
+// 검증된 SVG의 이미지 미리보기와 원문 복사
+function SvgBlock({ code, label, choice = false }: { code: string; label: string; choice?: boolean }) {
+  const [image, setImage] = useState<{ source: string; url: string; error: boolean; size: { width: number; height: number } } | null>(null);
+  const [showCode, setShowCode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const { notify } = useNotification();
+  useEffect(() => {
+    if (!validateQuizSvg(code)) return;
+    const next = URL.createObjectURL(new Blob([code], { type: "image/svg+xml" }));
+    let active = true;
+    const size = getQuizSvgSize(code, choice);
+    void Promise.resolve().then(() => { if (active) setImage({ source: code, url: next, error: false, size }); });
+    return () => { active = false; URL.revokeObjectURL(next); };
+  }, [code, choice]);
+  const url = image?.source === code ? image.url : null;
+  const error = image?.source === code && image.error;
+  const imageError = () => setImage((current) => current?.source === code ? { ...current, error: true } : current);
+  const copy = async () => {
+    try {
+      await copyText(code);
+      notify({ type: "success", title: "복사 완료", message: "SVG 원본을 복사했습니다." });
+    } catch {
+      notify({ type: "error", title: "복사 실패", message: "SVG 원본을 복사하지 못했습니다." });
+    }
+  };
+  const preview = url && !error && image ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img className={styles.svgImage} src={url} width={image.size.width} height={image.size.height} alt={label || "SVG 도형"} onError={imageError} />
+  ) : <p role="status">안전하지 않거나 표시할 수 없는 SVG입니다.</p>;
+  const size = image?.source === code ? image.size : null;
+  const previewStyle = size ? {
+    "--svg-width": `${size.width}px`,
+    "--svg-mobile-width": `${Math.min(size.width, size.width * (choice ? 160 : 240) / size.height)}px`,
+  } as CSSProperties : undefined;
+  return <div className={`${styles.codeWrap} ${styles.svgBlock} ${choice ? styles.svgChoiceBlock : styles.svgBodyBlock}`} style={previewStyle}>
+    <div className={styles.svgToolbar}>
+      <span className="type-small">{label || "SVG"}</span>
+      <QuizTooltip label={showCode ? "SVG 이미지 보기" : "SVG 원본 코드 보기"}><button className={styles.quizSolverIconButton} type="button" aria-label={showCode ? "SVG 이미지 보기" : "SVG 원본 코드 보기"} onClick={() => setShowCode((value) => !value)}>{showCode ? <ImageIcon aria-hidden="true" /> : <CodeXml aria-hidden="true" />}</button></QuizTooltip>
+      <QuizTooltip label="SVG 원본 복사"><button className={styles.quizSolverIconButton} type="button" aria-label="SVG 원본 복사" onClick={() => void copy()}><Copy aria-hidden="true" /></button></QuizTooltip>
+      <QuizTooltip label="SVG 확대"><button className={styles.quizSolverIconButton} type="button" aria-label="SVG 확대" disabled={!url || error} onClick={() => { setZoom(false); setExpanded(true); }}><Maximize2 aria-hidden="true" /></button></QuizTooltip>
+    </div>
+    {showCode ? <pre className={`${styles.codeBlock} ${styles.svgSourceCode} type-small`}>{code}</pre> : <button type="button" className={styles.svgPreview} onClick={() => { setZoom(false); setExpanded(true); }} disabled={!url || error}>{preview}</button>}
+    <DialogFrame variant="admin" open={expanded} title={label || "SVG 확대"} closeTooltip="SVG 확대 닫기" onClose={() => { setExpanded(false); setZoom(false); }} footer={<Button type="button" onClick={() => setZoom((value) => !value)}>{zoom ? "화면에 맞춤" : "원본 확대"}</Button>}>
+      <div className={styles.svgZoomArea}>{url && !error ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img className={`${styles.svgImage} ${zoom ? styles.svgImageZoom : ""}`} src={url} alt={label || "SVG 도형"} onError={imageError} />
+      ) : <p role="status">안전하지 않거나 표시할 수 없는 SVG입니다.</p>}</div>
+    </DialogFrame>
+  </div>;
+}
+
 // 문제 문자열과 명시적 codeBlocks의 독립 Scroll 렌더링
 function QuestionContent({
   question,
@@ -197,8 +252,8 @@ function QuestionContent({
         )
       ))}
 
-      {normalizeCodeBlocks(question).map((block, index) => (
-        <div className={styles.codeWrap} key={`${block.key}-${index}`}>
+      {normalizeCodeBlocks(question).filter((block) => block.choiceIndex === undefined).map((block, index) => (
+        block.language === "svg" ? <SvgBlock key={`${block.key}-${index}`} code={block.code} label={block.label} /> : <div className={styles.codeWrap} key={`${block.key}-${index}`}>
           {block.label ? <div className={`${styles.codeLabel} type-small`}>{block.label}</div> : null}
           <pre className={`${styles.codeBlock} type-small`}>{block.code}</pre>
         </div>
@@ -261,10 +316,14 @@ function QuestionCard({
           {question.choices?.map((choice, choiceIndex) => {
             const value = String(choiceIndex + 1);
             const checked = selected.includes(value);
+            const inputId = `quiz-choice-${index}-${choiceIndex}`;
+            const blocks = normalizeCodeBlocks(question).filter((block) => block.choiceIndex === choiceIndex);
 
             return (
-              <label className={styles.choiceItem} key={`${index}-${choiceIndex}`}>
+              <div className={styles.choiceItem} key={`${index}-${choiceIndex}`}>
+              <label className={styles.choiceLabel} htmlFor={inputId}>
                 <input
+                  id={inputId}
                   type={question.type === "multiple" ? "checkbox" : "radio"}
                   name={`question_${index}`}
                   value={value}
@@ -281,6 +340,8 @@ function QuestionCard({
                 />
                 <span className="type-body">{choiceIndex + 1}. {choice}</span>
               </label>
+              {blocks.length ? <div className={styles.choiceSvgContent}>{blocks.map((block, blockIndex) => <SvgBlock key={`${block.key}-${blockIndex}`} code={block.code} label={block.label} choice />)}</div> : null}
+              </div>
             );
           })}
         </div>
@@ -456,6 +517,8 @@ function SavedQuizHistory({
   onOpenSubjectMenu,
   onRenameSubject,
   onDeleteSubject,
+  onVisibilitySubject,
+  subjectBusy,
   onOpenQuizMenu,
   onMoveQuiz,
   onRenameQuiz,
@@ -491,6 +554,8 @@ function SavedQuizHistory({
   onOpenSubjectMenu: (subjectId: number) => void;
   onRenameSubject: (subject: QuizSubject) => void;
   onDeleteSubject: (subject: QuizSubject) => void;
+  onVisibilitySubject: (subject: QuizSubject) => void;
+  subjectBusy: boolean;
   onOpenQuizMenu: (quizId: number) => void;
   onMoveQuiz: (quiz: QuizSummary) => void;
   onRenameQuiz: (quiz: QuizSummary) => void;
@@ -499,6 +564,7 @@ function SavedQuizHistory({
   const unassignedQuizzes = quizzes.filter((quiz) => quiz.subjectId === null);
   const [unassignedLimit, setUnassignedLimit] = useState(5);
   const [subjectLimits, setSubjectLimits] = useState<Record<number, number>>({});
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const activeSubject = subjectMenuId === null ? null : subjects.find((subject) => subject.id === subjectMenuId) ?? null;
   const activeQuiz = quizMenuId === null ? null : quizzes.find((quiz) => quiz.id === quizMenuId) ?? null;
@@ -613,7 +679,20 @@ function SavedQuizHistory({
           </div>
         </div>
         <ul className={styles.subjectList} aria-busy={actionQuizId !== null}>
-          {subjects.map((subject) => {
+          {subjects.some((subject) => subject.hidden) ? (
+            <li className={styles.subjectItem}>
+              <button className={styles.subjectHomeButton} type="button" aria-expanded={hiddenOpen} onClick={() => setHiddenOpen((open) => !open)}>
+                {hiddenOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />} 숨긴 과목
+              </button>
+              {hiddenOpen ? <ul className={styles.subjectList}>{subjects.filter((subject) => subject.hidden).map((subject) => (
+                <li className={styles.hiddenSubjectRow} key={subject.id}>
+                  <span className={styles.hiddenSubjectName}><QuizTitle title={subject.name} /></span>
+                  <button className={styles.hiddenSubjectRestore} type="button" disabled={subjectBusy} onClick={() => onVisibilitySubject(subject)} aria-label={`${subject.name} 복원`}>복원</button>
+                </li>
+              ))}</ul> : null}
+            </li>
+          ) : null}
+          {subjects.filter((subject) => !subject.hidden).map((subject) => {
             const subjectQuizzes = quizzes.filter((quiz) => quiz.subjectId === subject.id);
             const expanded = expandedSubjectIds.has(subject.id);
             const visibleCount = subjectLimits[subject.id] ?? 5;
@@ -649,6 +728,7 @@ function SavedQuizHistory({
                       aria-haspopup="menu"
                       aria-label={`${subject.name} 과목 메뉴`}
                       aria-expanded={subjectMenuId === subject.id}
+                      disabled={subjectBusy}
                       onClick={(event) => {
                         event.stopPropagation();
                         setMenuAnchor(event.currentTarget, 88);
@@ -713,6 +793,7 @@ function SavedQuizHistory({
         {activeSubject ? (
           <>
             <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => onRenameSubject(activeSubject)}>이름 변경</button>
+            <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => onVisibilitySubject(activeSubject)}>과목 숨기기</button>
             <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => onDeleteSubject(activeSubject)}>과목 삭제</button>
           </>
         ) : null}
@@ -739,7 +820,7 @@ function QuizScreenContent() {
   const quizEnabled = hasTool("QUIZ");
   const [registrationJson, setRegistrationJson] = useState("");
   const [editJsonDraft, setEditJsonDraft] = useState("");
-  const [editJsonError, setEditJsonError] = useState("");
+  const [errorDialog, setErrorDialog] = useState<{ title: string; summary?: string; entries: { name?: string; message: string }[]; edit?: boolean } | null>(null);
   const [editJsonOpen, setEditJsonOpen] = useState(false);
   const [editJsonBusy, setEditJsonBusy] = useState(false);
   const [registrationBusy, setRegistrationBusy] = useState(false);
@@ -779,6 +860,9 @@ function QuizScreenContent() {
   const [subjectError, setSubjectError] = useState("");
   const [subjectBusy, setSubjectBusy] = useState(false);
   const [subjectToDelete, setSubjectToDelete] = useState<QuizSubject | null>(null);
+  const [subjectDeleteCount, setSubjectDeleteCount] = useState<number | null>(null);
+  const [deleteSubjectQuizzes, setDeleteSubjectQuizzes] = useState(false);
+  const [subjectDeleteError, setSubjectDeleteError] = useState("");
   const [moveQuiz, setMoveQuiz] = useState<QuizSummary | null>(null);
   const [moveSubjectId, setMoveSubjectId] = useState<number | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
@@ -800,6 +884,7 @@ function QuizScreenContent() {
   const saveRequest = useRef(0);
   const saveInFlight = useRef(false);
   const sidebarRequest = useRef(0);
+  const subjectCountRequest = useRef(0);
   const detailRequest = useRef(0);
   const detailSelection = useRef<number | null>(null);
   const sidebarOwnerRef = useRef<number | null>(null);
@@ -1113,6 +1198,8 @@ function QuizScreenContent() {
       setEditJsonDraft("");
       setEditJsonOpen(false);
       setActiveSubjectId(null);
+      setSubjectToDelete(null);
+      subjectCountRequest.current += 1;
       setHomeQuizMenu(null);
       setSolverMenuOpen(false);
       setRegistrationError("");
@@ -1298,7 +1385,7 @@ function QuizScreenContent() {
   const discardAndContinueNavigation = (requestId: number) => {
     const request = pendingNavigationRef.current;
     if (!request || request.id !== requestId || !guardStateRef.current.canDiscard) return;
-    discardWorkspaceChanges();
+    if (!request.deferDiscard) discardWorkspaceChanges();
     continuePendingNavigation(requestId);
   };
 
@@ -1334,8 +1421,8 @@ function QuizScreenContent() {
       registration = parseQuizRegistrationJson(snapshot);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Quiz JSON을 확인하세요.";
-      setRegistrationError(message);
-      notify({ type: "warning", title: "Quiz JSON 확인 필요", message });
+      setErrorDialog({ title: "JSON 등록 실패", entries: [{ message }] });
+      notify({ type: "error", title: "JSON 등록 실패", message: "입력한 JSON을 확인해 주세요." });
       directRegistrationInFlight.current = false;
       setRegistrationBusy(false);
       return;
@@ -1358,13 +1445,12 @@ function QuizScreenContent() {
       const uncertain = caught instanceof ApiNetworkError
         || !(caught instanceof ApiError)
         || caught.status >= 500;
-      setRegistrationError(uncertain
-        ? `${message} 서버 저장 여부를 확인할 수 없습니다. 목록을 확인한 뒤 다시 등록하세요. 재등록 시 중복 생성 가능성이 있습니다.`
-        : message);
+      if (uncertain) setRegistrationError(`${message} 서버 저장 여부를 확인할 수 없습니다. 목록을 확인한 뒤 다시 등록하세요. 재등록 시 중복 생성 가능성이 있습니다.`);
+      else setErrorDialog({ title: "JSON 등록 실패", entries: [{ message }] });
       notify({
         type: "error",
         title: uncertain ? "등록 결과 확인 필요" : "퀴즈 등록 실패",
-        message: uncertain ? `${message} 목록을 확인한 뒤 재등록하세요.` : message,
+        message: uncertain ? `${message} 목록을 확인한 뒤 재등록하세요.` : "입력한 JSON을 확인해 주세요.",
         critical: uncertain,
       });
       if (uncertain) void loadSavedQuizzes();
@@ -1405,6 +1491,8 @@ function QuizScreenContent() {
 
     let refreshList = false;
     let successfulCount = 0;
+    let failedCount = 0;
+    const failures: { name: string; message: string }[] = [];
     try {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index];
@@ -1457,6 +1545,7 @@ function QuizScreenContent() {
           const fatal = uncertain
             || caught instanceof ApiError && [401, 403, 404].includes(caught.status);
           const status = uncertain ? "unknown" : "failed";
+          if (status === "failed") { failedCount += 1; failures.push({ name: item.name, message }); }
           setFileItems((current) => current.map((candidate) => candidate.id === item.id
             ? { ...candidate, status, message: uncertain ? `${message} 서버 저장 여부를 확인할 수 없습니다.` : message }
             : candidate));
@@ -1478,6 +1567,11 @@ function QuizScreenContent() {
       if (successfulCount > 0) {
         setRegistrationSuccess(`${successfulCount}개 퀴즈 등록 완료`);
         notify({ type: "success", title: "파일 등록 완료", message: `${successfulCount}개 퀴즈를 저장했습니다.` });
+      }
+      if (failedCount > 0) {
+        const title = items.length > 1 ? "일부 파일 등록 실패" : "JSON 등록 실패";
+        setErrorDialog({ title, summary: items.length > 1 ? `${items.length}개 파일 중 ${successfulCount}개 등록 완료 · ${failedCount}개 등록 실패` : undefined, entries: failures });
+        notify({ type: "error", title, message: `${failedCount}개 파일을 등록하지 못했습니다.` });
       }
     } finally {
       fileBatchInFlight.current = false;
@@ -1711,7 +1805,6 @@ function QuizScreenContent() {
 
       setQuizJson(saved.quizJson);
       setEditJsonDraft("");
-      setEditJsonError("");
       setEditJsonOpen(false);
       setExam(parsedExam);
       setAnswers(restoredAnswers);
@@ -1876,7 +1969,7 @@ function QuizScreenContent() {
     try {
       const saved = subjectDialog.kind === "create"
         ? await createQuizSubject(name)
-        : await updateQuizSubject(subjectDialog.subject.id, name);
+        : await updateQuizSubject(subjectDialog.subject.id, { name });
       setSubjectDialog(null);
       if (subjectDialog.kind === "create") {
         notify({ type: "success", title: "과목 추가 완료", message: `“${saved.name}” 과목을 추가했습니다.` });
@@ -1891,27 +1984,135 @@ function QuizScreenContent() {
     }
   };
 
+  // 과목 표시 상태 변경과 진행 중인 과목 홈 초안 보호
+  const changeSubjectVisibility = (subject: QuizSubject) => {
+    if (registrationBusy || fileBatchBusy || editJsonBusy || saveInFlight.current) {
+      notify({ type: "warning", title: "과목 변경 대기", message: "진행 중인 등록 또는 저장이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
+    const change = async () => {
+      if (subjectBusy) return;
+      const owner = user.id;
+      setSubjectBusy(true);
+      setSubjectMenuId(null);
+      setSolverMenuOpen(false);
+      sidebarRequest.current += 1;
+      try {
+        const updated = await updateQuizSubject(subject.id, { hidden: !subject.hidden });
+        if (owner !== currentUserId.current) return;
+        setSubjects((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setExpandedSubjectIds((current) => { const next = new Set(current); next.delete(subject.id); return next; });
+        if (updated.hidden && workspaceView === "home" && activeSubjectId === subject.id) setActiveSubjectId(null);
+        notify({ type: "success", title: updated.hidden ? "과목 숨김 완료" : "과목 복원 완료", message: `“${updated.name}” 과목을 변경했습니다.` });
+        void loadSavedQuizzes();
+      } catch (caught) {
+        if (owner === currentUserId.current) notify({ type: "error", title: "과목 변경 실패", message: formatQuizError(caught) });
+      } finally {
+        setSubjectBusy(false);
+      }
+    };
+    if (!subject.hidden && workspaceView === "home" && activeSubjectId === subject.id && (hasRegistrationDraft || hasPendingFiles)) {
+      openNavigationGuard({ id: ++navigationSequence.current, kind: "workspace", href: "과목 숨기기", resume: () => { void change(); } });
+    } else {
+      void change();
+    }
+  };
+
+  // 삭제 대상의 최신 Quiz 수 조회와 관련 미저장 내용 보호
+  const requestSubjectDelete = (subject: QuizSubject) => {
+    if (subjectBusy) return;
+    if (registrationBusy || fileBatchBusy || editJsonBusy || saveInFlight.current || detailLoading) {
+      notify({ type: "warning", title: "과목 삭제 대기", message: "진행 중인 등록 또는 저장이 끝난 뒤 다시 시도하세요." });
+      return;
+    }
+    setSubjectMenuId(null);
+    setSolverMenuOpen(false);
+    const open = () => {
+      const request = ++subjectCountRequest.current;
+      const owner = user.id;
+      setSubjectToDelete(subject);
+      setSubjectDeleteCount(null);
+      setDeleteSubjectQuizzes(false);
+      setSubjectDeleteError("");
+      void getQuizzes().then((response) => {
+        if (request === subjectCountRequest.current && owner === currentUserId.current) {
+          setSubjectDeleteCount(response.items.filter((quiz) => quiz.subjectId === subject.id).length);
+        }
+      }).catch((caught) => {
+        if (request === subjectCountRequest.current && owner === currentUserId.current) setSubjectDeleteError(formatQuizError(caught));
+      });
+    };
+    open();
+  };
+
   // 과목 삭제 후 서버 목록 기준 Quiz 그룹 재동기화
-  const removeSubject = async () => {
-    if (!subjectToDelete || subjectBusy) return;
+  const removeSubject = async (subject: QuizSubject, deleteQuizzes: boolean) => {
+    if (subjectBusy) return;
+    const owner = user.id;
     setSubjectBusy(true);
     try {
-      await deleteQuizSubject(subjectToDelete.id);
+      await deleteQuizSubject(subject.id, deleteQuizzes);
+      if (owner !== currentUserId.current) return;
+      sidebarRequest.current += 1;
+      detailRequest.current += 1;
+      const deletedIds = new Set(savedQuizzes.filter((quiz) => quiz.subjectId === subject.id).map((quiz) => quiz.id));
+      setSavedQuizzes((current) => deleteQuizzes
+        ? current.filter((quiz) => quiz.subjectId !== subject.id)
+        : current.map((quiz) => quiz.subjectId === subject.id ? { ...quiz, subjectId: null } : quiz));
+      setSubjects((current) => current.filter((item) => item.id !== subject.id));
+      setFileItems((current) => current.map((item) => item.subjectId === subject.id ? { ...item, subjectId: null } : item));
       setExpandedSubjectIds((current) => {
         const next = new Set(current);
-        next.delete(subjectToDelete.id);
+        next.delete(subject.id);
         return next;
       });
-      if (savedSubjectId === subjectToDelete.id) setSavedSubjectId(null);
-      if (activeSubjectId === subjectToDelete.id) setActiveSubjectId(null);
+      if ((!deleteQuizzes || savedQuizId === null) && savedSubjectId === subject.id) {
+        setSavedSubjectId(null);
+        setSavedSnapshot((current) => current ? { ...current, subjectId: null } : null);
+      }
+      if (deleteQuizzes && savedQuizId !== null && (savedSubjectId === subject.id || deletedIds.has(savedQuizId))) {
+        setQuizJson(null);
+        setExam(null);
+        setAnswers({});
+        setExplanationRequests([]);
+        setSavedQuizId(null);
+        setSavedSubjectId(null);
+        setSavedTitle("");
+        setSavedSnapshot(null);
+        setSaveFeedback(null);
+        setAnswerDrawerOpen(false);
+        if (workspaceView === "solver") {
+          setEditJsonDraft("");
+          setEditJsonOpen(false);
+          setWorkspaceView("home");
+        }
+      }
+      if (activeSubjectId === subject.id) setActiveSubjectId(null);
       setSubjectToDelete(null);
-      notify({ type: "success", title: "과목 삭제 완료", message: "소속 Quiz는 저장된 퀴즈 목록으로 이동했습니다." });
+      notify({ type: "success", title: "과목 삭제 완료", message: deleteQuizzes ? "과목과 포함된 퀴즈를 삭제했습니다." : "과목을 삭제했습니다. 포함된 퀴즈는 과목 미지정으로 이동했습니다." });
       await loadSavedQuizzes();
     } catch (caught) {
-      notify({ type: "error", title: "과목 삭제 실패", message: formatQuizError(caught) });
+      setSubjectToDelete(subject);
+      setSubjectDeleteError(formatQuizError(caught));
     } finally {
       setSubjectBusy(false);
     }
+  };
+
+  // 삭제 대상 Quiz의 미저장 풀이에 대한 폐기 확인
+  const confirmSubjectDelete = () => {
+    if (!subjectToDelete || subjectBusy || subjectDeleteCount === null) return;
+    const subject = subjectToDelete;
+    if (deleteSubjectQuizzes && savedQuizId !== null && savedSubjectId === subject.id && (quizDataDirty || hasEditJsonDraft)) {
+      setSubjectToDelete(null);
+      openNavigationGuard({
+        id: ++navigationSequence.current, kind: "workspace", href: "과목과 퀴즈 삭제", deferDiscard: true,
+        resume: () => { void removeSubject(subject, true); },
+        cancel: () => setSubjectToDelete(subject),
+      });
+      return;
+    }
+    void removeSubject(subject, deleteSubjectQuizzes);
   };
 
   // Quiz 과목 이동 Dialog 초기화
@@ -1961,6 +2162,7 @@ function QuizScreenContent() {
       await loadSavedQuizzes();
     } catch (caught) {
       notify({ type: "error", title: "과목 이동 실패", message: formatQuizError(caught) });
+      void loadSavedQuizzes();
     } finally {
       setMoveBusy(false);
     }
@@ -2008,7 +2210,6 @@ function QuizScreenContent() {
       return;
     }
     setEditJsonDraft(JSON.stringify(quizJson, null, 2));
-    setEditJsonError("");
     setEditJsonOpen(true);
     setSolverMenuOpen(false);
   };
@@ -2017,16 +2218,16 @@ function QuizScreenContent() {
   const saveJsonEdit = async () => {
     if (savedQuizId === null || quizJson === null || editJsonBusy || saveInFlight.current) return;
     let parsedExam: QuizExam;
-    let parsedJson: unknown;
     try {
       parsedExam = parseExamJson(editJsonDraft);
-      parsedJson = JSON.parse(editJsonDraft) as unknown;
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Quiz JSON을 확인하세요.";
-      setEditJsonError(message);
+      setErrorDialog({ title: "JSON 수정 실패", entries: [{ name: savedTitle, message }], edit: true });
+      notify({ type: "error", title: "JSON 수정 실패", message: "입력한 JSON을 확인해 주세요." });
       return;
     }
-    if (!hasQuizJsonDraft(editJsonDraft, quizJson, false)) {
+    const parsedJson: unknown = parsedExam;
+    if (!hasQuizJsonChanges(parsedJson, quizJson)) {
       setEditJsonOpen(false);
       setEditJsonDraft("");
       return;
@@ -2035,7 +2236,6 @@ function QuizScreenContent() {
     const targetId = savedQuizId;
     const ownerId = user.id;
     setEditJsonBusy(true);
-    setEditJsonError("");
     try {
       const saved = await updateQuiz(targetId, { quizJson: parsedJson });
       if (ownerId !== currentUserId.current || targetId !== workspaceStateRef.current.quizId || saved.id !== targetId) return;
@@ -2064,8 +2264,8 @@ function QuizScreenContent() {
       const uncertain = caught instanceof ApiNetworkError
         || !(caught instanceof ApiError)
         || caught.status >= 500;
-      setEditJsonError(`${message}${uncertain ? " 서버 저장 여부를 목록에서 확인한 뒤 다시 시도하세요." : " 기존 답안과 Flag는 유지되었습니다."}`);
-      notify({ type: "error", title: uncertain ? "JSON 수정 결과 확인 필요" : "Quiz JSON 수정 실패", message, critical: uncertain });
+      if (!uncertain) setErrorDialog({ title: "JSON 수정 실패", entries: [{ name: savedTitle, message }], edit: true });
+      notify({ type: "error", title: uncertain ? "JSON 수정 결과 확인 필요" : "JSON 수정 실패", message: uncertain ? `${message} 서버 저장 여부를 목록에서 확인한 뒤 다시 시도하세요.` : "입력한 JSON을 확인해 주세요.", critical: uncertain });
       if (uncertain) void loadSavedQuizzes();
     } finally {
       setEditJsonBusy(false);
@@ -2129,6 +2329,7 @@ function QuizScreenContent() {
       <div className={`${styles.quizLayout} ${isDesktop && historyCollapsed ? styles.quizLayoutCollapsed : ""}`}>
           {isDesktop ? (
             <SavedQuizHistory
+              key={user.id}
               drawer={false}
               collapsed={historyCollapsed}
               view={workspaceView}
@@ -2165,10 +2366,9 @@ function QuizScreenContent() {
                 setSubjectMenuId((current) => current === subjectId ? null : subjectId);
               }}
               onRenameSubject={(subject) => openSubjectDialog({ kind: "rename", subject })}
-              onDeleteSubject={(subject) => {
-                setSubjectMenuId(null);
-                setSubjectToDelete(subject);
-              }}
+              onDeleteSubject={requestSubjectDelete}
+              onVisibilitySubject={changeSubjectVisibility}
+              subjectBusy={subjectBusy}
               onOpenQuizMenu={(quizId) => {
                 setSubjectMenuId(null);
                 setHomeQuizMenu(null);
@@ -2196,6 +2396,7 @@ function QuizScreenContent() {
                 onClick={() => setHistoryOpen(false)}
               />
               <SavedQuizHistory
+                key={user.id}
                 drawer
                 open={historyOpen}
                 view={workspaceView}
@@ -2228,10 +2429,9 @@ function QuizScreenContent() {
                   setSubjectMenuId((current) => current === subjectId ? null : subjectId);
                 }}
                 onRenameSubject={(subject) => openSubjectDialog({ kind: "rename", subject })}
-                onDeleteSubject={(subject) => {
-                  setSubjectMenuId(null);
-                  setSubjectToDelete(subject);
-                }}
+                onDeleteSubject={requestSubjectDelete}
+                onVisibilitySubject={changeSubjectVisibility}
+                subjectBusy={subjectBusy}
                 onOpenQuizMenu={(quizId) => {
                   setSubjectMenuId(null);
                   setHomeQuizMenu(null);
@@ -2266,7 +2466,8 @@ function QuizScreenContent() {
                           <QuizTooltip label="과목 관리 메뉴"><button className={styles.quizSolverIconButton} type="button" aria-label="과목 관리 메뉴" aria-haspopup="menu" aria-expanded={solverMenuOpen} onClick={() => { setSolverMenuOpen((open) => !open); setSubjectMenuId(null); setQuizMenuId(null); setHomeQuizMenu(null); }}><MoreHorizontal aria-hidden="true" /></button></QuizTooltip>
                           {solverMenuOpen ? <div className={`${dropdownStyles.popupSurface} ${dropdownStyles.menuPopup} ${styles.quizSolverMenu}`} role="menu">
                             <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => { setSolverMenuOpen(false); openSubjectDialog({ kind: "rename", subject: activeSubject }); }}>이름 변경</button>
-                            <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => { setSolverMenuOpen(false); setSubjectToDelete(activeSubject); }}>과목 삭제</button>
+                            <button className={dropdownStyles.menuItem} type="button" role="menuitem" onClick={() => changeSubjectVisibility(activeSubject)}>과목 숨기기</button>
+                            <button className={`${dropdownStyles.menuItem} ${dropdownStyles.menuItemDanger}`} type="button" role="menuitem" onClick={() => requestSubjectDelete(activeSubject)}>과목 삭제</button>
                           </div> : null}
                         </div>
                       ) : null}
@@ -2376,20 +2577,22 @@ function QuizScreenContent() {
                                   <span className={`${styles.quizFileItemName} type-small`} title={item.name}>{item.name}</span>
                                   <span className={`${styles.quizFileItemStatus} type-small`} role="status">{statusLabel}</span>
                                 </div>
-                                {item.message ? <p className={`${styles.quizFileItemMessage} type-small`}>{item.name} — {item.message}</p> : null}
+
                                 {item.status === "unknown" ? (
                                   <p className={`${styles.quizFileItemWarning} type-small`}>목록에서 저장 여부를 확인한 뒤 다시 등록을 선택하세요. 재등록 시 같은 파일이 중복될 수 있습니다.</p>
                                 ) : null}
                               </div>
                               <div className={styles.quizFileItemActions}>
+                                {item.status === "failed" && item.message ? <QuizTooltip label="오류 상세 보기"><button className={styles.quizFileRemove} type="button" aria-label={`오류 상세 보기 ${item.name}`} onClick={() => setErrorDialog({ title: "JSON 등록 실패", entries: [{ name: item.name, message: item.message! }] })}><Eye aria-hidden="true" /></button></QuizTooltip> : null}
                                 {canRetry ? (
                                   <button
                                     className={`${styles.quizFileRetry} type-small`}
                                     type="button"
                                     disabled={fileBatchBusy || registrationBusy}
+                                    aria-label={`${item.status === "unknown" ? "다시 등록" : "다시 시도"} ${item.name}`}
                                     onClick={() => retryFileItem(item.id)}
                                   >
-                                    {item.status === "unknown" ? `다시 등록 ${item.name}` : `다시 시도 ${item.name}`}
+                                    {item.status === "unknown" ? "다시 등록" : "다시 시도"}
                                   </button>
                                 ) : null}
                                 <QuizTooltip label={`파일 항목 제거 ${item.name}`}>
@@ -2692,9 +2895,10 @@ function QuizScreenContent() {
           <Select
             aria-label="이동할 과목"
             value={moveSubjectId === null ? "" : String(moveSubjectId)}
+            placeholder={subjects.find((subject) => subject.id === moveSubjectId && subject.hidden)?.name ?? "선택"}
             disabled={moveBusy}
             onValueChange={(value) => setMoveSubjectId(value ? Number(value) : null)}
-            options={[{ value: "", label: "과목 없음" }, ...subjects.map((subject) => ({ value: String(subject.id), label: subject.name }))]}
+            options={[{ value: "", label: "과목 없음" }, ...subjects.filter((subject) => !subject.hidden).map((subject) => ({ value: String(subject.id), label: subject.name }))]}
           />
         </label>
       </DialogFrame>
@@ -2726,7 +2930,7 @@ function QuizScreenContent() {
       </DialogFrame>
       <DialogFrame
         variant="admin"
-        open={editJsonOpen}
+        open={editJsonOpen && !errorDialog?.edit}
         compact
         title="Quiz JSON 수정"
         description="저장하면 기존 답안과 설명 요청 Flag가 초기화됩니다. 실패하면 현재 풀이를 유지합니다."
@@ -2734,7 +2938,6 @@ function QuizScreenContent() {
         onClose={editJsonBusy ? () => undefined : () => {
           setEditJsonOpen(false);
           setEditJsonDraft("");
-          setEditJsonError("");
         }}
         closeOnBackdrop={!editJsonBusy}
         closeOnEscape={!editJsonBusy}
@@ -2743,7 +2946,6 @@ function QuizScreenContent() {
             <Button variant="secondary" type="button" disabled={editJsonBusy} onClick={() => {
               setEditJsonOpen(false);
               setEditJsonDraft("");
-              setEditJsonError("");
             }}>취소</Button>
             <Button type="button" busy={editJsonBusy} onClick={() => void saveJsonEdit()}>JSON 수정 저장</Button>
           </>
@@ -2758,12 +2960,36 @@ function QuizScreenContent() {
             disabled={editJsonBusy}
             onChange={(event) => {
               setEditJsonDraft(event.currentTarget.value);
-              setEditJsonError("");
             }}
           />
-          {editJsonError ? <p className={`${styles.inlineError} type-small`} role="alert">{editJsonError}</p> : null}
         </div>
       </DialogFrame>
+      <div className={styles.quizErrorDialog}><DialogFrame
+        variant="admin"
+        open={errorDialog !== null}
+        compact
+        title={errorDialog?.title ?? ""}
+        description={errorDialog?.summary}
+        closeTooltip="오류 상세 닫기"
+        onClose={() => setErrorDialog(null)}
+        footer={<><Button variant="secondary" type="button" onClick={() => void (async () => {
+          if (!errorDialog) return;
+          try {
+            await copyText(errorDialog.entries.map((entry) => [entry.name ? `대상: ${entry.name}` : "", `오류 원인: ${entry.message}`].filter(Boolean).join("\n")).join("\n\n"));
+            notify({ type: "success", title: "복사 완료", message: "오류 상세 내용을 복사했습니다." });
+          } catch {
+            notify({ type: "error", title: "복사 실패", message: "브라우저 권한을 확인하세요." });
+          }
+        })()}>오류 복사</Button><Button type="button" onClick={() => setErrorDialog(null)}>확인</Button></>}
+      >
+        <div className={styles.quizErrorDetails}>
+          {errorDialog?.entries.map((entry, index) => <div key={index}>
+            {entry.name ? <p>대상: {entry.name}</p> : null}
+            {entry.message.match(/\((\d+행, \d+열)\)/)?.[1] ? <p>오류 위치: {entry.message.match(/\((\d+행, \d+열)\)/)?.[1]}</p> : null}
+            <p>오류 원인: <span className={styles.quizDangerText}>{entry.message}</span></p>
+          </div>)}
+        </div>
+      </DialogFrame></div>
       <ConfirmDialog
         variant="admin"
         open={confirmation !== null}
@@ -2785,26 +3011,33 @@ function QuizScreenContent() {
         onCancel={cancelConfirmation}
         onConfirm={confirmAction}
       />
-      <ConfirmDialog
+      <div className={styles.quizDeleteDialog}><DialogFrame
         variant="admin"
         open={subjectToDelete !== null}
         closeTooltip="과목 삭제 대화상자 닫기"
         title="과목 삭제"
         description={subjectToDelete ? `‘${subjectToDelete.name}’ 과목을 삭제하시겠습니까?` : ""}
-        detail="과목에 포함된 퀴즈는 삭제되지 않으며, 저장된 퀴즈 목록으로 이동합니다."
-        confirmLabel="과목 삭제"
-        danger
-        busy={subjectBusy}
-        onCancel={() => setSubjectToDelete(null)}
-        onConfirm={removeSubject}
-      />
-      <DialogFrame
+        onClose={() => { if (!subjectBusy) { subjectCountRequest.current += 1; setSubjectToDelete(null); } }}
+        closeOnBackdrop={!subjectBusy}
+        closeOnEscape={!subjectBusy}
+        footer={<><Button variant="secondary" type="button" disabled={subjectBusy} onClick={() => { subjectCountRequest.current += 1; setSubjectToDelete(null); }}>취소</Button><Button className={styles.quizDangerButton} variant="danger" type="button" busy={subjectBusy} disabled={subjectDeleteCount === null} onClick={confirmSubjectDelete}>과목 삭제</Button></>}
+      >
+        <div className={styles.quizDeleteContent}>
+        <p>포함된 퀴즈: {subjectDeleteCount === null ? "확인 중" : `${subjectDeleteCount}개`}</p>
+        <p className={deleteSubjectQuizzes ? styles.quizDangerText : undefined}>{deleteSubjectQuizzes ? "포함된 퀴즈도 함께 삭제되며 복구할 수 없습니다." : "포함된 퀴즈는 과목 미지정으로 이동합니다."}</p>
+        {deleteSubjectQuizzes && subjectToDelete && savedQuizId !== null && savedSubjectId === subjectToDelete.id && (quizDataDirty || hasEditJsonDraft) ? <p className={styles.quizDangerText}>저장하지 않은 풀이도 함께 삭제됩니다.</p> : null}
+        {subjectDeleteError ? <p role="alert">{subjectDeleteError}</p> : null}
+        <label className={styles.quizDeleteOption}><input type="checkbox" checked={deleteSubjectQuizzes} disabled={subjectBusy} onChange={(event) => setDeleteSubjectQuizzes(event.currentTarget.checked)} /> 포함된 퀴즈도 함께 삭제</label>
+        </div>
+      </DialogFrame></div>
+      <div className={styles.quizGuardDialog}><DialogFrame
         variant="admin"
         open={pendingNavigation !== null}
         compact
         title="저장하지 않은 변경사항이 있습니다"
         closeTooltip="이동 확인 닫기"
-        description={!guardState.canDiscard
+        description={pendingNavigation?.deferDiscard ? "삭제할 퀴즈의 미저장 풀이가 있습니다. 저장 후에도 퀴즈는 삭제됩니다."
+          : !guardState.canDiscard
           ? "등록 또는 저장 요청이 진행 중입니다. 응답 확인 후 이동을 선택할 수 있습니다."
           : guardState.hasDraft
             ? `다음 작성 내용이 있습니다: ${navigationDraftDescription}. 답안 저장에는 포함되지 않으며 이동하면 해당 내용이 폐기됩니다.`
@@ -2820,6 +3053,7 @@ function QuizScreenContent() {
             {guardState.canDiscard ? (
               <Button
                 variant={guardState.dirty ? "danger" : "primary"}
+                className={guardState.dirty ? styles.quizDangerOutline : styles.quizPrimaryButton}
                 type="button"
                 disabled={navigationBusy}
                 onClick={() => pendingNavigation && discardAndContinueNavigation(pendingNavigation.id)}
@@ -2828,13 +3062,13 @@ function QuizScreenContent() {
               </Button>
             ) : null}
             {guardState.canSave ? (
-              <Button type="button" busy={navigationBusy} onClick={() => void saveAndContinueNavigation()}>
+              <Button className={styles.quizPrimaryButton} type="button" busy={navigationBusy} onClick={() => void saveAndContinueNavigation()}>
                 저장 후 이동
               </Button>
             ) : null}
           </>
         )}
-      />
+      /></div>
       {homeQuizMenu && homeMenuQuiz && typeof document !== "undefined" ? createPortal(
         <div
           className={`${dropdownStyles.popupSurface} ${dropdownStyles.menuPopup}`}

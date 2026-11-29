@@ -1,9 +1,14 @@
+import { validateQuizSvg } from "./quiz-svg";
+import { repairQuizJson } from "./quiz-json-repair";
+
 export type QuizQuestionType = "single" | "multiple" | "short" | "essay";
 
 export type QuizCodeBlock = string | {
   id?: string | number;
   label?: string;
   code: string;
+  language?: string;
+  choiceIndex?: number;
 };
 
 export type QuizQuestion = {
@@ -49,6 +54,8 @@ export type NormalizedCodeBlock = {
   label: string;
   code: string;
   key: string;
+  language?: string;
+  choiceIndex?: number;
 };
 
 export type QuestionPart = {
@@ -72,6 +79,8 @@ export function normalizeCodeBlocks(question: QuizQuestion): NormalizedCodeBlock
         label: block && block.label ? String(block.label) : "",
         code: block && block.code ? String(block.code) : "",
         key: block && block.id ? String(block.id) : `field_${index}`,
+        ...(block?.language !== undefined ? { language: block.language } : {}),
+        ...(block?.choiceIndex !== undefined ? { choiceIndex: block.choiceIndex } : {}),
       });
     });
   }
@@ -111,17 +120,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const REPAIR_ERROR_DETAILS: Record<string, string> = {
+  "생략 기호가 포함된 JSON": "문항 생략 표기가 있어 원본 데이터 보존을 확인할 수 없습니다.",
+  "JSON 이외의 값 표기": "JSON 표준 값이 아닌 토큰을 포함합니다.",
+  "따옴표가 없는 문자열 값": "따옴표가 없는 문자열 값입니다. 해당 값의 따옴표를 확인하세요.",
+  "값이 누락된 JSON 필드": "필드 구분자 뒤에 값이 없습니다.",
+  "끝난 구분자": "마지막 쉼표나 콜론 뒤에 값이 없습니다.",
+  "이어 붙인 문자열": "이어 붙인 문자열은 의미를 추측하지 않고 처리하지 않습니다.",
+  "JSON 객체 바깥의 내용": "단일 JSON 객체 바깥의 문자를 확인하세요.",
+  "닫는 Markdown Fence가 없습니다.": "Markdown 코드블록의 닫는 Fence를 확인하세요.",
+  "문자열 끝에 Escape가 남았습니다.": "문자열 끝의 역슬래시 뒤에 문자가 없습니다.",
+  "Unicode Escape 형식이 올바르지 않습니다.": "Unicode Escape는 16진수 네 자리여야 합니다.",
+  "주석이 닫히지 않아 자동 복구할 수 없습니다.": "닫히지 않은 블록 주석 뒤의 내용은 확인할 수 없습니다.",
+  "문자열이 닫히지 않아 자동 복구할 수 없습니다.": "문자열이 닫히지 않았거나 입력이 잘렸을 수 있습니다.",
+  "복구 결과가 허용 범위를 초과했습니다.": "복구 과정에서 구조가 과도하게 추가되어 처리를 중단했습니다.",
+};
+
 // JSON 문법 오류에서 확인 가능한 행·열 위치 추출
-function syntaxErrorMessage(raw: string, error: unknown) {
+function syntaxErrorMessage(raw: string, error: unknown, offsetAdjustment = 0, detailOverride?: string) {
   const message = error instanceof Error ? error.message : "JSON 형식을 확인할 수 없습니다.";
   const position = message.match(/position\s+(\d+)/i);
-  if (!position) return "JSON 문법 오류: 따옴표, 쉼표, 괄호 짝을 확인하세요.";
+  const detail = detailOverride ?? (/end of json|unexpected end|unterminated/i.test(message)
+    ? "입력이 중간에 끝났거나 문자열·구조가 닫히지 않았습니다."
+    : /escape|unicode/i.test(message)
+      ? "문자열의 Escape 표기가 올바르지 않습니다."
+      : /comma|colon|property/i.test(message)
+        ? "Key·값 사이의 콜론이나 항목 사이의 쉼표를 확인하세요."
+      : "문자열 경계 또는 JSON 구분 기호를 복구할 수 없습니다.");
+  if (!position) return `JSON 문법 오류: ${detail} 브라우저가 원문 위치를 제공하지 않았습니다.`;
 
-  const offset = Number(position[1]);
+  const offset = Number(position[1]) + offsetAdjustment;
   const before = raw.slice(0, offset);
   const line = before.split("\n").length;
   const column = offset - before.lastIndexOf("\n");
-  return `JSON 문법 오류 (${line}행, ${column}열): 입력 위치를 확인하세요.`;
+  return `JSON 문법 오류 (${line}행, ${column}열): ${detail}`;
 }
 
 // 기존 QuizPage JSON 구조와 상세 위치 검증
@@ -175,6 +207,17 @@ function validateQuestion(value: unknown, index: number, ids: Set<string>): asse
     if (invalidCodeBlock) {
       throw new Error(`${path}.codeBlocks: ${number}번 문항의 codeBlocks 형식이 올바르지 않습니다.`);
     }
+    value.codeBlocks.forEach((block, blockIndex) => {
+      if (!isRecord(block)) return;
+      const blockPath = `${path}.codeBlocks[${blockIndex}]`;
+      if (block.language !== undefined && typeof block.language !== "string") throw new Error(`${blockPath}.language: 언어 문자열이 필요합니다.`);
+      if ("choiceIndex" in block && (block.language !== "svg" || !Array.isArray(value.choices)
+        || typeof block.choiceIndex !== "number" || !Number.isInteger(block.choiceIndex)
+        || block.choiceIndex < 0 || block.choiceIndex >= value.choices.length)) {
+        throw new Error(`${blockPath}.choiceIndex: 유효한 SVG 선지 위치가 필요합니다.`);
+      }
+      if (block.language === "svg" && !validateQuizSvg(block.code as string)) throw new Error(`${blockPath}.code: 안전한 SVG가 필요합니다.`);
+    });
   }
 
   if (value.rows !== undefined && (typeof value.rows !== "number" || !Number.isFinite(value.rows))) {
@@ -202,6 +245,13 @@ function validateExam(value: unknown): asserts value is QuizExam {
 
   const ids = new Set<string>();
   value.questions.forEach((question, index) => validateQuestion(question, index, ids));
+  let svgBytes = 0;
+  for (const question of value.questions as QuizQuestion[]) {
+    for (const block of question.codeBlocks ?? []) {
+      if (typeof block !== "string" && block.language === "svg") svgBytes += new TextEncoder().encode(block.code).length;
+    }
+  }
+  if (svgBytes > 1048576) throw new Error("questions: SVG 전체 크기가 너무 큽니다.");
 }
 
 // 브라우저 JSON 파일의 UTF-8 디코딩과 잘못된 바이트 오류 분리
@@ -232,7 +282,12 @@ export function parseExamJson(rawValue: string): QuizExam {
     const parsed: unknown = JSON.parse(raw);
     data = parsed;
   } catch (error) {
-    throw new Error(syntaxErrorMessage(raw, error));
+    try {
+      data = JSON.parse(repairQuizJson(raw)) as unknown;
+    } catch (repairError) {
+      const detail = repairError instanceof Error ? REPAIR_ERROR_DETAILS[repairError.message] : undefined;
+      throw new Error(syntaxErrorMessage(rawValue, error, rawValue.startsWith("\uFEFF") ? 1 : 0, detail));
+    }
   }
   validateExam(data);
   return data;
@@ -266,7 +321,7 @@ function answerValue(question: QuizQuestion, value: string | string[] | undefine
       : "";
   }
 
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" && value.trim() ? value : "";
 }
 
 // 실제 ID와 ID가 없는 문항의 위치 식별자 구분
@@ -412,9 +467,9 @@ export function buildAnswerText(
     const explanationMarker = explanationRequested ? " [자세한 설명 필요]" : "";
     lines.push(`${index + 1}) [${getTypeLabel(question.type)}] ${question.question || ""}`);
 
-    normalizeCodeBlocks(question).forEach((block) => {
-      if (block.label) {
-        lines.push(`코드: ${block.label}`);
+    normalizeCodeBlocks(question).filter((block) => block.choiceIndex === undefined).forEach((block) => {
+      if (block.label || block.language === "svg") {
+        lines.push(`${block.language === "svg" ? "본문 SVG" : "코드"}: ${block.label}`);
       }
       lines.push(block.code || "");
     });
@@ -427,6 +482,10 @@ export function buildAnswerText(
         .map((choice, choiceIndex) => `${choiceIndex + 1}.${choice}`)
         .join(" / ");
       lines.push(`선지: ${choiceText}`);
+      normalizeCodeBlocks(question).filter((block) => block.choiceIndex !== undefined).forEach((block) => {
+        lines.push(`선지 ${block.choiceIndex! + 1} SVG: ${block.label}`);
+        lines.push(block.code);
+      });
       lines.push(`답: ${answer || "-"}${explanationMarker}`);
     }
 
@@ -440,6 +499,8 @@ export function buildAnswerText(
   if (requested.size > 0) {
     lines.push("[자세한 설명 필요] 문항은 정답 여부와 무관하게 핵심 개념, 정답 근거, 풀이 과정 및 필요한 경우 선지별 판단 근거까지 자세히 설명해 주세요.");
   }
+
+  lines.push("채점은 제공한 노트와 문제의 조건을 우선하고, 단답형은 의미가 같은 한국어·영어·동의어와 대소문자·띄어쓰기 차이를 인정해 주세요. 약어·명령어·코드 등 정확한 표기가 요구된 경우에는 그 조건을 적용해 주세요. 서술형은 개념과 근거를 평가하고, 복수 정답이나 출제 오류가 있으면 이를 밝혀 주세요. 제공되지 않은 노트 내용을 만들지 말고, SVG는 표시된 문항과 선지 번호 및 원본 XML을 기준으로 해석해 주세요.");
 
   return lines.join("\n");
 }

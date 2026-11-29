@@ -29,6 +29,9 @@ public class ToolQuizSubject {
     @Column(nullable = false, length = 100)
     private String name;
 
+    @Column(nullable = false)
+    private boolean hidden;
+
     @Column(name = "created_at", nullable = false, insertable = false, updatable = false)
     private OffsetDateTime createdAt;
 
@@ -48,6 +51,12 @@ public class ToolQuizSubject {
     // 과목 표시명과 최종 수정 시각 변경
     public void rename(String newName, OffsetDateTime changedAt) {
         name = newName;
+        updatedAt = changedAt;
+    }
+
+    // 과목 표시 상태와 최종 수정 시각 변경
+    public void changeVisibility(boolean value, OffsetDateTime changedAt) {
+        hidden = value;
         updatedAt = changedAt;
     }
 }

@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
 
 // Frontend QuizPage 계약과 동일한 Quiz JSON 구조 검증
 @Component
@@ -30,9 +31,19 @@ public class QuizJsonValidator {
         }
 
         Set<String> ids = new HashSet<>();
+        long svgBytes = 0;
         for (int index = 0; index < questions.size(); index++) {
             validateQuestion(questions.get(index), ids, index);
+            JsonNode blocks = questions.get(index).get("codeBlocks");
+            if (blocks != null && blocks.isArray()) {
+                for (JsonNode block : blocks) {
+                    if (block.isObject() && block.get("language") != null && "svg".equals(block.get("language").stringValue())) {
+                        svgBytes += block.get("code").stringValue().getBytes(StandardCharsets.UTF_8).length;
+                    }
+                }
+            }
         }
+        if (svgBytes > 1048576) throw invalid("quizJson.questions", "SVG 전체 크기 초과");
     }
 
     // 현재 Quiz에 속한 실제 ID 또는 ID 없는 문항의 위치 참조만 허용
@@ -114,7 +125,7 @@ public class QuizJsonValidator {
 
         JsonNode codeBlocks = question.get("codeBlocks");
         if (codeBlocks != null) {
-            validateCodeBlocks(codeBlocks, field + ".codeBlocks");
+            validateCodeBlocks(codeBlocks, field + ".codeBlocks", type, question.get("choices"));
         }
     }
 
@@ -157,7 +168,7 @@ public class QuizJsonValidator {
     }
 
     // 문자열 하위 호환과 code 필수 객체 형식 검증
-    private void validateCodeBlocks(JsonNode codeBlocks, String field) {
+    private void validateCodeBlocks(JsonNode codeBlocks, String field, String type, JsonNode choices) {
         if (!codeBlocks.isArray()) {
             throw invalid(field, "코드 블록 배열 필요");
         }
@@ -170,6 +181,17 @@ public class QuizJsonValidator {
             if (code == null || !code.isString()) {
                 throw invalid(field + "[" + index + "].code", "코드 블록 문자열 code 값 필요");
             }
+            JsonNode language = block.get("language");
+            if (language != null && !language.isString()) throw invalid(field + "[" + index + "].language", "언어 문자열 필요");
+            boolean svg = language != null && "svg".equals(language.stringValue());
+            JsonNode choiceIndex = block.get("choiceIndex");
+            if (choiceIndex != null && (!svg || !("single".equals(type) || "multiple".equals(type))
+                    || !choiceIndex.isNumber() || !choiceIndex.canConvertToInt()
+                    || choiceIndex.decimalValue().stripTrailingZeros().scale() > 0
+                    || choiceIndex.intValue() < 0 || choiceIndex.intValue() >= choices.size())) {
+                throw invalid(field + "[" + index + "].choiceIndex", "유효한 SVG 선지 위치 필요");
+            }
+            if (svg && !QuizSvgValidator.valid(code.stringValue())) throw invalid(field + "[" + index + "].code", "안전한 SVG 필요");
         }
     }
 

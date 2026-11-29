@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createQuizWorkspaceSnapshot,
   hasQuizJsonDraft,
+  hasQuizJsonChanges,
   hasQuizWorkspaceChanges,
 } from "./quiz-workspace";
 
@@ -56,5 +57,10 @@ describe("Quiz Workspace 저장 Snapshot", () => {
     expect(hasQuizJsonDraft(JSON.stringify(quizJson, null, 2), quizJson, false)).toBe(false);
     expect(hasQuizJsonDraft('{"questions":', quizJson, false)).toBe(true);
     expect(hasQuizJsonDraft(JSON.stringify({ ...quizJson, title: "수정" }), quizJson, false)).toBe(true);
+  });
+
+  it("복구 후 파싱한 의미가 기존 JSON과 같으면 내용 변경으로 보지 않음", () => {
+    expect(hasQuizJsonChanges(JSON.parse('{"questions":[{"id":1,"type":"multiple","question":"선택","choices":["A","B"]}],"title":"자바"}'), quizJson)).toBe(false);
+    expect(hasQuizJsonChanges({ ...quizJson, title: "다른 제목" }, quizJson)).toBe(true);
   });
 });

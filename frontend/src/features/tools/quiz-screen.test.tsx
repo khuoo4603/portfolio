@@ -53,7 +53,7 @@ const examData = {
 const examJson = JSON.stringify(examData);
 const summary = { id: 11, title: "저장된 자바", subjectId: null, createdAt: "2026-08-27T00:00:00Z", updatedAt: "2026-08-28T00:00:00Z", description: "네 유형 확인", questionCount: 4 };
 const olderSummary = { id: 12, title: "이전 문제", subjectId: null, createdAt: "2026-08-25T00:00:00Z", updatedAt: "2026-08-26T00:00:00Z", description: null, questionCount: 0 };
-const subject = { id: 3, name: "자료구조", createdAt: "2026-10-09T15:00:00+09:00", updatedAt: "2026-10-09T15:00:00+09:00" };
+const subject = { id: 3, name: "자료구조", hidden: false, createdAt: "2026-10-09T15:00:00+09:00", updatedAt: "2026-10-09T15:00:00+09:00" };
 const savedQuiz: SavedQuiz = {
   ...summary,
   quizJson: examData,
@@ -197,6 +197,26 @@ describe("Quiz 저장 Workspace", () => {
     expect(screen.getByRole("radio", { name: "2. int" })).toBeInTheDocument();
   });
 
+  it("선지 SVG 제어와 답안 선택을 독립적으로 처리한다", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="#e2e8f0"/></svg>';
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => "blob:test"), revokeObjectURL: vi.fn() }));
+    const quiz = { ...examData, questions: [{ ...examData.questions[0], codeBlocks: [{ language: "svg", choiceIndex: 0, code: svg }] }] };
+    mocks.getQuiz.mockResolvedValueOnce({ ...savedQuiz, quizJson: quiz, responseJson: {} });
+    render(<QuizScreen />);
+    fireEvent.click(await screen.findByRole("button", { name: "저장된 자바 열기" }));
+    const first = await screen.findByRole("radio", { name: "1. String" });
+    const second = screen.getByRole("radio", { name: "2. int" });
+    fireEvent.click(second);
+    fireEvent.click(screen.getByRole("button", { name: "SVG 원본 코드 보기" }));
+    expect(second).toBeChecked();
+    expect(first).not.toBeChecked();
+    expect(screen.getByText(svg)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "SVG 이미지 보기" }));
+    expect(second).toBeChecked();
+    fireEvent.click(first);
+    expect(first).toBeChecked();
+  });
+
   it("직접 입력은 파싱된 객체만 기존 API로 등록하고 현재 홈을 유지한다", async () => {
     render(<QuizScreen />);
     fireEvent.change(screen.getByLabelText("퀴즈 JSON 입력"), { target: { value: examJson } });
@@ -211,6 +231,22 @@ describe("Quiz 저장 Workspace", () => {
     expect(screen.getByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: "2. int" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText("퀴즈 JSON 입력")).toHaveValue(""));
+    expect(screen.getAllByText("퀴즈 등록 완료")).not.toHaveLength(0);
+  });
+
+  it("직접 입력 문법 오류는 자동 복구 후 같은 요청으로 등록", async () => {
+    const broken = examJson.replace('"question":"기본 타입은?"', '"question":"기본 타입은 "String"?"');
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("퀴즈 JSON 입력"), { target: { value: broken } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledWith({
+      title: "자바 기초",
+      quizJson: { ...examData, questions: [{ ...examData.questions[0], question: '기본 타입은 "String"?' }, ...examData.questions.slice(1)] },
+      responseJson: {},
+      subjectId: null,
+    }));
+    expect(screen.getByLabelText("퀴즈 JSON 입력")).toHaveValue("");
     expect(screen.getAllByText("퀴즈 등록 완료")).not.toHaveLength(0);
   });
 
@@ -252,10 +288,23 @@ describe("Quiz 저장 Workspace", () => {
     fireEvent.change(input, { target: { value: invalidJson } });
     fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
 
-    expect((await screen.findAllByRole("alert")).map((element) => element.textContent).join(" ")).toContain("questions[0].choices");
+    expect(within(await screen.findByRole("dialog", { name: "JSON 등록 실패" })).getByText(/questions\[0\]\.choices/)).toBeInTheDocument();
     expect(input).toHaveValue(invalidJson);
     expect(mocks.createQuiz).not.toHaveBeenCalled();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  });
+
+  it("복구 불가능한 직접 입력은 원문을 유지하고 등록 요청을 보내지 않음", async () => {
+    const invalid = '{"title":"잘림","questions":[{"type":"short","question":"중간';
+    render(<QuizScreen />);
+    const input = screen.getByLabelText("퀴즈 JSON 입력");
+    fireEvent.change(input, { target: { value: invalid } });
+    fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
+
+    expect(within(await screen.findByRole("dialog", { name: "JSON 등록 실패" })).getByText(/JSON 문법 오류/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    expect(input).toHaveValue(invalid);
+    expect(mocks.createQuiz).not.toHaveBeenCalled();
   });
 
   it("파일 혼합 배치는 유효한 JSON 파일만 순차 등록하고 성공 파일을 재전송하지 않는다", async () => {
@@ -275,9 +324,11 @@ describe("Quiz 저장 Workspace", () => {
 
     const fileList = await screen.findByRole("list", { name: "파일 등록 상태" });
     await waitFor(() => expect(within(fileList).getByText("퀴즈 등록 완료")).toBeInTheDocument());
-    expect(within(fileList).getByText("broken.json — questions 배열이 필요합니다.")).toBeInTheDocument();
-    expect(within(fileList).getByText("retry.json — Quiz JSON 구조 또는 입력값을 확인해 주세요. (추적 ID: invalid-trace)")).toBeInTheDocument();
-    expect(within(fileList).getByText("encoding.json — UTF-8 인코딩 파일만 등록할 수 있습니다.")).toBeInTheDocument();
+    const errorDialog = await screen.findByRole("dialog", { name: "일부 파일 등록 실패" });
+    expect(within(errorDialog).getByText(/questions 배열이 필요합니다/)).toBeInTheDocument();
+    expect(within(errorDialog).getByText(/invalid-trace/)).toBeInTheDocument();
+    expect(within(errorDialog).getByText(/UTF-8 인코딩/)).toBeInTheDocument();
+    fireEvent.click(within(errorDialog).getByRole("button", { name: "확인" }));
     expect(mocks.createQuiz).toHaveBeenCalledTimes(2);
     expect(mocks.createQuiz).toHaveBeenCalledWith({
       title: "자바 기초", quizJson: examData, responseJson: {}, subjectId: null,
@@ -306,6 +357,29 @@ describe("Quiz 저장 Workspace", () => {
     await waitFor(() => expect(within(fileList).getByText("퀴즈 등록 완료")).toBeInTheDocument());
     expect(mocks.createQuiz).toHaveBeenCalledOnce();
     expect(mocks.createQuiz.mock.calls[0][0].quizJson).toEqual(examData);
+  });
+
+  it("복구 불가 파일만 실패시키고 같은 배치의 정상·복구 파일은 등록", async () => {
+    const repaired = examJson.replace('"question":"기본 타입은?"', '"question":"기본 타입은 "String"?"');
+    const files = [
+      new File([examJson], "valid.json", { type: "application/json" }),
+      new File([repaired], "repaired.json", { type: "application/json" }),
+      new File(['{"title":"잘림","questions":[{"type":"short","question":"끝'], "truncated.json", { type: "application/json" }),
+    ];
+    render(<QuizScreen />);
+    fireEvent.change(screen.getByLabelText("JSON 파일 탐색기"), { target: { files } });
+    const list = await screen.findByRole("list", { name: "파일 등록 상태" });
+
+    await waitFor(() => expect(mocks.createQuiz).toHaveBeenCalledTimes(2));
+    const errorDialog = await screen.findByRole("dialog", { name: "일부 파일 등록 실패" });
+    expect(within(errorDialog).getByText(/JSON 문법 오류/)).toBeInTheDocument();
+    fireEvent.click(within(errorDialog).getByRole("button", { name: "확인" }));
+    expect(within(list).getByText("truncated.json")).toBeInTheDocument();
+    expect(screen.getAllByRole("alert").map((item) => item.textContent).join(" ")).toContain("일부 파일 등록 실패");
+    expect(mocks.createQuiz.mock.calls.map(([payload]) => payload.quizJson)).toEqual([
+      examData,
+      { ...examData, questions: [{ ...examData.questions[0], question: '기본 타입은 "String"?' }, ...examData.questions.slice(1)] },
+    ]);
   });
 
   it("같은 파일을 다시 선택하면 별도 Quiz로 명시 등록한다", async () => {
@@ -472,7 +546,7 @@ describe("Quiz 저장 Workspace", () => {
     await waitFor(() => expect(mocks.createQuizSubject).toHaveBeenCalledWith("알고리즘"));
   });
 
-  it("과목 홈에서 삭제해도 Draft를 보존하고 전체 홈으로 전환한다", async () => {
+  it("과목과 Quiz 삭제 시 별도의 등록 Draft를 보존한다", async () => {
     mocks.getQuizSubjects.mockResolvedValueOnce({ items: [subject] });
     render(<QuizScreen />);
     const history = await screen.findByRole("complementary", { name: "저장된 문제" });
@@ -480,12 +554,106 @@ describe("Quiz 저장 Workspace", () => {
     fireEvent.change(screen.getByLabelText("퀴즈 JSON 입력"), { target: { value: "draft" } });
     fireEvent.click(screen.getByRole("button", { name: "과목 관리 메뉴" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "과목 삭제" }));
-    const dialog = screen.getByRole("dialog", { name: "과목 삭제" });
-    expect(within(dialog).getByText("과목에 포함된 퀴즈는 삭제되지 않으며, 저장된 퀴즈 목록으로 이동합니다.")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "과목 삭제" });
+    expect(screen.getByLabelText("퀴즈 JSON 입력")).toHaveValue("draft");
+    await waitFor(() => expect(within(dialog).getByRole("checkbox")).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "과목 삭제" })).toBeEnabled());
     fireEvent.click(within(dialog).getByRole("button", { name: "과목 삭제" }));
-    await waitFor(() => expect(mocks.deleteQuizSubject).toHaveBeenCalledWith(subject.id));
+    await waitFor(() => expect(mocks.deleteQuizSubject).toHaveBeenCalledWith(subject.id, true));
     expect(await screen.findByRole("heading", { name: "전체 퀴즈" })).toBeInTheDocument();
     expect(screen.getByLabelText("퀴즈 JSON 입력")).toHaveValue("draft");
+  });
+
+  it("Quiz를 보존하며 과목을 삭제하면 미저장 풀이와 Flag를 유지한다", async () => {
+    const subjectQuiz = { ...summary, subjectId: subject.id };
+    mocks.getQuizSubjects.mockResolvedValue({ items: [subject] });
+    mocks.getQuizzes.mockResolvedValue({ items: [subjectQuiz] });
+    mocks.getQuiz.mockResolvedValue({ ...savedQuiz, subjectId: subject.id });
+    mocks.deleteQuizSubject.mockImplementation(async () => {
+      mocks.getQuizSubjects.mockResolvedValue({ items: [] });
+      mocks.getQuizzes.mockResolvedValue({ items: [{ ...subjectQuiz, subjectId: null }] });
+    });
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 하위 퀴즈 펼치기" }));
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await waitFor(() => expect(screen.getByLabelText("단답형 답안")).toHaveValue("5"));
+    fireEvent.change(screen.getByLabelText("단답형 답안"), { target: { value: "변경한 답안" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "자세한 설명 요청" })[0]);
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 과목 메뉴" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "과목 삭제" }));
+    const dialog = screen.getByRole("dialog", { name: "과목 삭제" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "과목 삭제" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "과목 삭제" }));
+    await waitFor(() => expect(mocks.deleteQuizSubject).toHaveBeenCalledWith(subject.id, false));
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("변경한 답안");
+    expect(screen.getByRole("button", { name: "설명 요청 해제" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("변경사항");
+  });
+
+  it("Quiz 연쇄 삭제 실패 시 폐기 확인한 미저장 풀이를 유지한다", async () => {
+    const subjectQuiz = { ...summary, subjectId: subject.id };
+    mocks.getQuizSubjects.mockResolvedValue({ items: [subject] });
+    mocks.getQuizzes.mockResolvedValue({ items: [subjectQuiz] });
+    mocks.getQuiz.mockResolvedValue({ ...savedQuiz, subjectId: subject.id });
+    mocks.deleteQuizSubject.mockRejectedValueOnce(new Error("failed"));
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 하위 퀴즈 펼치기" }));
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await waitFor(() => expect(screen.getByLabelText("단답형 답안")).toHaveValue("5"));
+    fireEvent.change(screen.getByLabelText("단답형 답안"), { target: { value: "미저장" } });
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 과목 메뉴" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "과목 삭제" }));
+    const dialog = screen.getByRole("dialog", { name: "과목 삭제" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "과목 삭제" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "과목 삭제" }));
+    const guard = screen.getByRole("dialog", { name: "저장하지 않은 변경사항이 있습니다" });
+    fireEvent.click(within(guard).getByRole("button", { name: "저장하지 않고 이동" }));
+    await waitFor(() => expect(mocks.deleteQuizSubject).toHaveBeenCalledWith(subject.id, true));
+    expect(await screen.findByRole("dialog", { name: "과목 삭제" })).toBeInTheDocument();
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("미저장");
+  });
+
+  it("저장된 Quiz를 보존하며 과목을 삭제해도 불필요한 변경 상태가 생기지 않는다", async () => {
+    const subjectQuiz = { ...summary, subjectId: subject.id };
+    mocks.getQuizSubjects.mockResolvedValue({ items: [subject] });
+    mocks.getQuizzes.mockResolvedValue({ items: [subjectQuiz] });
+    mocks.getQuiz.mockResolvedValue({ ...savedQuiz, subjectId: subject.id });
+    mocks.deleteQuizSubject.mockImplementation(async () => {
+      mocks.getQuizSubjects.mockResolvedValue({ items: [] });
+      mocks.getQuizzes.mockResolvedValue({ items: [{ ...subjectQuiz, subjectId: null }] });
+    });
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 하위 퀴즈 펼치기" }));
+    fireEvent.click(within(history).getByText("저장된 자바").closest("button")!);
+    await waitFor(() => expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장됨"));
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 과목 메뉴" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "과목 삭제" }));
+    const dialog = screen.getByRole("dialog", { name: "과목 삭제" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "과목 삭제" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "과목 삭제" }));
+    await waitFor(() => expect(mocks.deleteQuizSubject).toHaveBeenCalledWith(subject.id, false));
+    expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장됨");
+    expect(screen.getByLabelText("단답형 답안")).toHaveValue("5");
+  });
+
+  it("숨김 과목은 전체 목록의 Quiz를 유지하고 복원할 수 있다", async () => {
+    const hidden = { ...subject, hidden: true };
+    mocks.getQuizSubjects.mockResolvedValue({ items: [hidden] });
+    mocks.getQuizzes.mockResolvedValue({ items: [{ ...summary, subjectId: subject.id }] });
+    mocks.updateQuizSubject.mockResolvedValue(subject);
+    render(<QuizScreen />);
+    const history = await screen.findByRole("complementary", { name: "저장된 문제" });
+    expect(await screen.findByText("저장된 자바")).toBeInTheDocument();
+    const hiddenButton = within(history).getByRole("button", { name: /숨긴 과목/ });
+    expect(hiddenButton).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(hiddenButton);
+    fireEvent.click(within(history).getByRole("button", { name: "자료구조 복원" }));
+    await waitFor(() => expect(mocks.updateQuizSubject).toHaveBeenCalledWith(subject.id, { hidden: false }));
   });
 
   it("Quiz 이동은 subjectId만 포함한 PATCH로 처리한다", async () => {
@@ -516,7 +684,9 @@ describe("Quiz 저장 Workspace", () => {
     Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
     render(<QuizScreen />);
     fireEvent.click(screen.getByRole("button", { name: "GPT 문제 생성 지시문 복사" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("출력은 반드시 JSON만 하고")));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const copiedPrompt = String(writeText.mock.calls[0][0]);
+    expect(JSON.parse(copiedPrompt.split("Example JSON (format only):\n")[1]).questions).toHaveLength(4);
     await loadJson();
 
     expect(screen.getByText("Main.java")).toBeInTheDocument();
@@ -761,7 +931,7 @@ describe("Quiz 저장 Workspace", () => {
     render(<QuizScreen />);
     fireEvent.change(screen.getByLabelText("퀴즈 JSON 입력"), { target: { value: JSON.stringify({ questions: [{ type: "short", question: "답은?" }] }) } });
     fireEvent.click(screen.getByRole("button", { name: "퀴즈 등록" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("title");
+    expect(within(screen.getByRole("dialog", { name: "JSON 등록 실패" })).getByText(/title/)).toBeInTheDocument();
     expect(mocks.createQuiz).not.toHaveBeenCalled();
   });
 
@@ -970,5 +1140,63 @@ describe("Quiz 저장 Workspace", () => {
       quizJson: { ...examData, title: "수정 JSON" },
     }));
     expect(screen.getByRole("status", { name: "저장 상태" })).toHaveTextContent("저장됨");
+  });
+
+  it("기존 JSON 수정은 같은 의미의 복구 입력을 저장하지 않아 답안과 Flag를 보존", async () => {
+    const original = {
+      ...examData,
+      questions: [{ ...examData.questions[0], question: "기본 타입은 1~10?" }, ...examData.questions.slice(1)],
+    };
+    render(<QuizScreen />);
+    await loadJson(JSON.stringify(original));
+    await screen.findByRole("radio", { name: "2. int" });
+    const question = screen.getByRole("region", { name: "기본 타입은 1~10?" });
+    fireEvent.click(within(question).getByRole("radio", { name: "2. int" }));
+    fireEvent.click(within(question).getByRole("button", { name: "자세한 설명 요청" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quiz 관리 메뉴" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quiz JSON 수정" }));
+    const editor = within(screen.getByRole("dialog", { name: "Quiz JSON 수정" })).getByRole("textbox", { name: "Quiz JSON 편집" });
+    fireEvent.change(editor, { target: { value: JSON.stringify(original).replace("1~10", String.raw`1\~10`) } });
+    fireEvent.click(screen.getByRole("button", { name: "JSON 수정 저장" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Quiz JSON 수정" })).not.toBeInTheDocument());
+    expect(mocks.updateQuiz).not.toHaveBeenCalledWith(summary.id, expect.objectContaining({ quizJson: expect.anything() }));
+    expect(within(question).getByRole("radio", { name: "2. int" })).toBeChecked();
+    expect(within(question).getByRole("button", { name: "설명 요청 해제" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("기존 Quiz JSON 문법을 복구한 후 검증된 객체만 수정 API로 전송", async () => {
+    render(<QuizScreen />);
+    await loadJson();
+    fireEvent.click(screen.getByRole("button", { name: "Quiz 관리 메뉴" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quiz JSON 수정" }));
+    const editor = within(screen.getByRole("dialog", { name: "Quiz JSON 수정" })).getByRole("textbox", { name: "Quiz JSON 편집" });
+    fireEvent.change(editor, { target: { value: examJson.replace('"question":"기본 타입은?"', '"question":"기본 타입은 "String"?"') } });
+    fireEvent.click(screen.getByRole("button", { name: "JSON 수정 저장" }));
+
+    await waitFor(() => expect(mocks.updateQuiz).toHaveBeenCalledWith(summary.id, {
+      quizJson: { ...examData, questions: [{ ...examData.questions[0], question: '기본 타입은 "String"?' }, ...examData.questions.slice(1)] },
+    }));
+  });
+
+  it("복구 불가능한 기존 JSON 수정은 초안과 저장된 풀이를 유지", async () => {
+    render(<QuizScreen />);
+    await loadJson();
+    const question = screen.getByRole("region", { name: "기본 타입은?" });
+    fireEvent.click(within(question).getByRole("radio", { name: "2. int" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quiz 관리 메뉴" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quiz JSON 수정" }));
+    const dialog = screen.getByRole("dialog", { name: "Quiz JSON 수정" });
+    const editor = within(dialog).getByRole("textbox", { name: "Quiz JSON 편집" });
+    const invalid = '{"title":"자바 기초","questions":[{"type":"short","question":"중간';
+    fireEvent.change(editor, { target: { value: invalid } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "JSON 수정 저장" }));
+
+    const errorDialog = await screen.findByRole("dialog", { name: "JSON 수정 실패" });
+    expect(within(errorDialog).getByText(/JSON 문법 오류/)).toBeInTheDocument();
+    fireEvent.click(within(errorDialog).getByRole("button", { name: "확인" }));
+    expect(editor).toHaveValue(invalid);
+    expect(mocks.updateQuiz).not.toHaveBeenCalledWith(summary.id, expect.objectContaining({ quizJson: expect.anything() }));
+    expect(within(question).getByRole("radio", { name: "2. int" })).toBeChecked();
   });
 });
