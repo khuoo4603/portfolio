@@ -24,6 +24,28 @@ final class QuizSvgValidator {
     private static final Pattern NUMBER = Pattern.compile("[-+]?(?:\\d*\\.\\d+|\\d+\\.?\\d*)(?:[eE][-+]?\\d+)?");
     private static final Pattern ATTR_VALUE = Pattern.compile("[A-Za-z0-9_#.,%+()\\-\\s]*");
 
+    private static final Set<String> COLORS = Set.of("aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor none".split(" "));
+    private static final Set<String> NUMERIC = Set.of("viewBox width height x y x1 y1 x2 y2 cx cy r rx ry d points stroke-width stroke-dasharray opacity fill-opacity stroke-opacity transform font-size font-weight offset stop-opacity markerWidth markerHeight refX refY orient gradientTransform".split(" "));
+    private static final Set<String> SCALAR = Set.of("width height x y x1 y1 x2 y2 cx cy r rx ry stroke-width opacity fill-opacity stroke-opacity font-size offset stop-opacity markerWidth markerHeight refX refY".split(" "));
+    private static final Set<String> PAINT = Set.of("fill", "stroke", "stop-color");
+
+    // ??? ??? ??? ??? ??? ?? ?? ??
+    private static boolean validColor(String value) {
+        if (value.matches("(?i)#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})") || COLORS.contains(value.toLowerCase(java.util.Locale.ROOT))) return true;
+        var rgb = Pattern.compile("(?i)^(rgb|rgba)\\(\\s*([^()]*)\\s*\\)$").matcher(value);
+        if (!rgb.matches()) return false;
+        String[] parts = rgb.group(2).split(",", -1);
+        if (parts.length != (rgb.group(1).equalsIgnoreCase("rgba") ? 4 : 3)) return false;
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i].trim();
+            if (!part.matches("(?:\\d+(?:\\.\\d*)?|\\.\\d+)%?")) return false;
+            boolean percent = part.endsWith("%");
+            double number = Double.parseDouble(percent ? part.substring(0, part.length() - 1) : part);
+            if (!Double.isFinite(number) || number > (percent ? 100 : i == 3 ? 1 : 255)) return false;
+        }
+        return true;
+    }
+
     private QuizSvgValidator() {}
 
     static boolean valid(String source) {
@@ -107,14 +129,61 @@ final class QuizSvgValidator {
             Node attr = attributes.item(i);
             if (attr.getNodeName().equals("xmlns") && depth == 1 && NS.equals(attr.getNodeValue())) continue;
             String value = attr.getNodeValue().trim();
-            if (attr.getNamespaceURI() != null || !ATTRS.contains(attr.getNodeName()) || value.length() > 8192 || !ATTR_VALUE.matcher(value).matches() || UNSAFE.matcher(value).find()) return false;
+            if (attr.getNamespaceURI() != null || !ATTRS.contains(attr.getNodeName()) || attr.getNodeValue().length() > 8192 || !ATTR_VALUE.matcher(value).matches() || UNSAFE.matcher(value).find()) return false;
+            if (PAINT.contains(attr.getNodeName()) && !value.toLowerCase(java.util.Locale.ROOT).startsWith("url(") && !validColor(value)) return false;
+            if (SCALAR.contains(attr.getNodeName())) {
+                String scalar = value.replaceFirst("(?:px|%)$", "");
+                if (!NUMBER.matcher(scalar).matches()) return false;
+                double numeric = Double.parseDouble(scalar);
+                if (!Double.isFinite(numeric) || Math.abs(numeric) > 1000000) return false;
+                if (Set.of("opacity", "fill-opacity", "stroke-opacity", "stop-opacity", "offset").contains(attr.getNodeName())
+                        && (numeric < 0 || numeric > (value.endsWith("%") ? 100 : 1))) return false;
+            }
+            if (attr.getNodeName().equals("orient") && !Set.of("auto", "auto-start-reverse").contains(value) && !NUMBER.matcher(value).matches()) return false;
+            if (Set.of("width", "height", "r", "rx", "ry", "markerWidth", "markerHeight", "stroke-width", "font-size").contains(attr.getNodeName())) {
+                String size = value.replaceFirst("(?:px|%)$", "");
+                if (!NUMBER.matcher(size).matches() || Double.parseDouble(size) < 0) return false;
+            }
+            if (attr.getNodeName().equals("d") && !value.isEmpty()
+                    && (!value.matches("[Mm].*") || !value.matches("[MmZzLlHhVvCcSsQqTtAa0-9eE+.,\\-\\s]+")
+                    || NUMBER.matcher(value).results().limit(2).count() < 2)) return false;
+            if (attr.getNodeName().equals("points") && !value.isEmpty()) {
+                String[] points = value.split("[\\s,]+", -1);
+                if (points.length < 2 || points.length % 2 != 0) return false;
+                for (String point : points) if (!NUMBER.matcher(point).matches()) return false;
+            }
+            if (Set.of("transform", "gradientTransform").contains(attr.getNodeName())) {
+                if (!value.matches("(?:\\s*(?:matrix|translate|scale|rotate|skewX|skewY)\\s*\\([0-9eE+.,\\-\\s]+\\)\\s*,?)+")) return false;
+                var transforms = Pattern.compile("(matrix|translate|scale|rotate|skewX|skewY)\\s*\\(([^)]*)\\)").matcher(value);
+                while (transforms.find()) {
+                    String[] args = transforms.group(2).trim().split("[\\s,]+", -1);
+                    int count = args.length;
+                    boolean validCount = switch (transforms.group(1)) {
+                        case "matrix" -> count == 6;
+                        case "translate", "scale" -> count == 1 || count == 2;
+                        case "rotate" -> count == 1 || count == 3;
+                        default -> count == 1;
+                    };
+                    if (!validCount) return false;
+                    for (String arg : args) if (!NUMBER.matcher(arg).matches()) return false;
+                }
+            }
             if (Pattern.compile("url\\s*\\(", Pattern.CASE_INSENSITIVE).matcher(value).find()) {
                 var match = REF.matcher(value);
                 if (!REF_ATTRS.contains(attr.getNodeName()) || !match.matches()) return false;
                 state.references.add(new Reference(match.group(1), attr.getNodeName(), resource));
             }
+            if (attr.getNodeName().equals("viewBox")) {
+                String[] parts = value.split("[\\s,]+", -1);
+                if (parts.length != 4) return false;
+                for (String part : parts) if (!NUMBER.matcher(part).matches()) return false;
+                if (Double.parseDouble(parts[2]) <= 0 || Double.parseDouble(parts[3]) <= 0) return false;
+            }
+            if (attr.getNodeName().equals("stroke-dasharray") && !value.equals("none")) {
+                for (String part : value.split("[\\s,]+", -1)) if (!NUMBER.matcher(part).matches() || Double.parseDouble(part) < 0) return false;
+            }
             var number = NUMBER.matcher(value);
-            while (number.find()) {
+            while (NUMERIC.contains(attr.getNodeName()) && number.find()) {
                 double numeric = Double.parseDouble(number.group());
                 if (!Double.isFinite(numeric) || Math.abs(numeric) > 1000000) return false;
             }

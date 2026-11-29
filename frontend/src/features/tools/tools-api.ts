@@ -81,6 +81,6 @@ export function updateQuizSubject(subjectId: number, patch: { name?: string; hid
 }
 
 // 현재 사용자 소유 Quiz 과목 삭제
-export function deleteQuizSubject(subjectId: number) {
-  return apiRequest(`/tools/quiz-subjects/${subjectId}`, { method: "DELETE" });
+export function deleteQuizSubject(subjectId: number, deleteQuizzes: boolean) {
+  return apiRequest(`/tools/quiz-subjects/${subjectId}`, { method: "DELETE", query: { deleteQuizzes } });
 }

@@ -36,6 +36,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class QuizIntegrationTests extends SiteIntegrationTestSupport {
 
+    @Autowired
+    private com.khuoo.portfolio.tool.service.QuizSubjectService quizSubjectService;
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+    @Autowired
+    private jakarta.persistence.EntityManager entityManager;
+
     private static final String QUIZZES_PATH = "/api/v1/tools/quizzes";
     private static final String SUBJECTS_PATH = "/api/v1/tools/quiz-subjects";
     private static final String VALID_QUIZ_JSON = """
@@ -554,6 +561,8 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
 
         Long quizId = insertQuiz(userPrincipal.id(), "Subject Quiz", VALID_QUIZ_JSON, "{\"1\":\"A\"}",
                 OffsetDateTime.now(), subjectId);
+        Long otherQuizId = insertQuiz(userPrincipal.id(), "Other Subject Quiz", VALID_QUIZ_JSON, null,
+                OffsetDateTime.now(), secondSubjectId);
         OffsetDateTime foreignQuizUpdatedAt = OffsetDateTime.of(
                 2026, 10, 1, 12, 0, 0, 0, ZoneOffset.ofHours(9)
         );
@@ -566,10 +575,11 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         Long unassignedId = insertQuiz(userPrincipal.id(), "Unassigned", VALID_QUIZ_JSON, null, OffsetDateTime.now());
         mockMvc.perform(delete(SUBJECTS_PATH + "/" + subjectId).with(admin()).with(csrf()))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(delete(SUBJECTS_PATH + "/" + subjectId).with(user()).with(csrf()))
+        mockMvc.perform(delete(SUBJECTS_PATH + "/" + subjectId).param("deleteQuizzes", "true").with(user()).with(csrf()))
                 .andExpect(status().isNoContent());
         assertThat(subjectCount(subjectId)).isZero();
         assertThat(quizCount(quizId)).isZero();
+        assertThat(quizSubjectId(otherQuizId)).isEqualTo(secondSubjectId);
         assertThat(quizCount(unassignedId)).isOne();
         assertThat(quizCount(foreignQuizId)).isOne();
         assertThat(quizSubjectId(foreignQuizId)).isNull();
@@ -674,7 +684,7 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         try {
             Future<MvcResult> deleted = executor.submit(() -> {
                 start.await();
-                return mockMvc.perform(delete(SUBJECTS_PATH + "/" + source).with(user()).with(csrf())).andReturn();
+                return mockMvc.perform(delete(SUBJECTS_PATH + "/" + source).param("deleteQuizzes", "true").with(user()).with(csrf())).andReturn();
             });
             Future<MvcResult> moved = executor.submit(() -> {
                 start.await();
@@ -720,7 +730,18 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><marker id="arrow" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><linearGradient id="shade"><stop offset="0" stop-color="#fff"/></linearGradient></defs><path d="M1 1 L50 50" marker-end="url(#arrow)" stroke="url(#shade)"/><text x="2" y="20">A &amp; B</text></svg>
                 """.strip();
         String encoded = objectMapper.writeValueAsString(svg);
+        String colors = """
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="gradient2e8"><stop offset="0" stop-color="#e2e8f0"/></linearGradient><marker id="arrow3e9" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><clipPath id="clip2e8"><rect width="10" height="10"/></clipPath></defs><rect width="10" height="10" fill="#e2e8f0" stroke="#2e8b57"/><rect width="10" height="10" fill="rgb(226,232,240)"/><path d="M0 0 L1e2 1" fill="none" stroke="url(#gradient2e8)" marker-end="url(#arrow3e9)" clip-path="url(#clip2e8)"/></svg>
+                """.strip();
         String quizJson = "{\"questions\":[{\"id\":1,\"type\":\"single\",\"question\":\"Q\",\"choices\":[\"A\",\"B\"],\"codeBlocks\":[{\"language\":\"svg\",\"code\":" + encoded + "},{\"language\":\"svg\",\"choiceIndex\":0,\"code\":" + encoded + "}]}]}";
+        createQuiz(createBody("fixture", quizJson.replace(encoded, objectMapper.writeValueAsString("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 320 135\"><rect width=\"320\" height=\"135\" fill=\"#ffffff\"/><defs><linearGradient id=\"bar\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\"><stop offset=\"0%\" stop-color=\"#60a5fa\"/><stop offset=\"100%\" stop-color=\"#1d4ed8\"/></linearGradient><clipPath id=\"barclip\"><rect x=\"30\" y=\"50\" width=\"260\" height=\"32\" rx=\"8\"/></clipPath></defs><rect x=\"30\" y=\"50\" width=\"260\" height=\"32\" rx=\"8\" fill=\"#e2e8f0\"/><rect x=\"30\" y=\"50\" width=\"195\" height=\"32\" fill=\"url(#bar)\" clip-path=\"url(#barclip)\"/><text x=\"160\" y=\"35\" font-size=\"15\" text-anchor=\"middle\" fill=\"#18263a\">\uc9c4\ud589\ub960</text><text x=\"160\" y=\"110\" font-size=\"15\" text-anchor=\"middle\" fill=\"#18263a\">\uc644\ub8cc 3 / \uc804\uccb4 4</text></svg>")), null), user(), true)
+                .andExpect(status().isCreated());
+        createQuiz(createBody("colors", quizJson.replace(encoded, objectMapper.writeValueAsString(colors)), null), user(), true)
+                .andExpect(status().isCreated());
+        for (String invalid : List.of(colors.replace("L1e2 1", "L2e8 1"), colors.replace("width=\"10\"", "width=\"1000001\""), colors.replace("rgb(226,232,240)", "rgb(999,232,240)"))) {
+            createQuiz(createBody("invalid colors", quizJson.replace(encoded, objectMapper.writeValueAsString(invalid)), null), user(), true)
+                    .andExpect(status().isBadRequest());
+        }
         Long quizId = responseId(createQuiz(createBody("SVG", quizJson, null), user(), true).andExpect(status().isCreated()).andReturn());
         mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"responseJson\":{\"0\":[\"1\"]},\"explanationRequests\":[1]}"))
@@ -729,6 +750,10 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         var stored = objectMapper.readTree(read.getResponse().getContentAsString()).get("quizJson").get("questions").get(0).get("codeBlocks");
         assertThat(stored.get(0).get("code").stringValue()).isEqualTo(svg);
         assertThat(stored.get(1).get("choiceIndex").intValue()).isZero();
+        for (String integral : List.of("1.0", "1e0")) {
+            createQuiz(createBody("integral", quizJson.replace("\"choiceIndex\":0", "\"choiceIndex\":" + integral), null), user(), true)
+                    .andExpect(status().isCreated());
+        }
         for (String invalid : List.of("-1", "1.5", "\"0\"", "null", "2")) {
             String bad = quizJson.replace("\"choiceIndex\":0", "\"choiceIndex\":" + invalid);
             createQuiz(createBody("bad", bad, null), user(), true).andExpect(status().isBadRequest());
@@ -740,6 +765,12 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         for (String unsafe : List.of(svg.replace("<defs>", "<script/><defs>"), svg.replace("<defs>", "<foreignObject/><defs>"),
                 svg.replace("<defs>", "<g onload=\"alert(1)\"/><defs>"), svg.replace("url(#shade)", "url(https://example.com/x)"),
                 svg.replace("url(#shade)", "url/**/(#shade)"), svg.replace("url(#shade)", "url(#missing)"),
+                svg.replace("markerWidth=\"4\"", "markerWidth=\"-4\""),
+                svg.replace("<path d=\"M1", "<path transform=\"invalid(2)\" d=\"M1"),
+                svg.replace("<path d=\"M1 1 L50 50\"", "<path transform=\"translate(1,2,3)\" d=\"M1 1 L50 50\""),
+                svg.replace("d=\"M1 1 L50 50\"", "d=\"M\""),
+                svg.replace("<defs>", "<polygon points=\"0,0 1\"/><defs>"),
+                svg.replace("<defs>", "<g fill=\"" + " ".repeat(8200) + "red\"/><defs>"),
                 svg.replace("<defs>", "<defs><marker id=\"loop\" marker-end=\"url(#loop)\"/>"),
                 svg.replace("<defs>", "<g>".repeat(33) + "<defs>").replace("</svg>", "</g>".repeat(33) + "</svg>"),
                 svg.replace("</svg>", " ".repeat(131073) + "</svg>"),
@@ -754,6 +785,69 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         assertThat(explanationRequestsJson(quizId)).isEqualTo("[1]");
         assertThat(jdbcTemplate.queryForObject("SELECT response_json->'0'->>0 FROM tool_quizzes WHERE id=?", String.class, quizId)).isEqualTo("1");
         assertThat(jdbcTemplate.queryForObject("SELECT quiz_json->'questions'->0->'codeBlocks'->0->>'code' FROM tool_quizzes WHERE id=?", String.class, quizId)).isEqualTo(svg);
+    }
+
+    // 삭제 기본값과 명시적 보존 옵션의 Quiz 데이터 보존 검증
+    @Test
+    void subjectDeletionDefaultsToPreservingQuizzes() throws Exception {
+        for (boolean explicit : List.of(false, true)) {
+            Long subject = insertSubject(userPrincipal.id(), "Preserve " + explicit);
+            Long quiz = insertQuiz(userPrincipal.id(), "Preserve", VALID_QUIZ_JSON, "{\"1\":\"A\"}", OffsetDateTime.now(), subject);
+            Long foreign = insertQuiz(adminPrincipal.id(), "Foreign", VALID_QUIZ_JSON, null, OffsetDateTime.now());
+            jdbcTemplate.update("UPDATE tool_quizzes SET explanation_requests = '[1]'::jsonb WHERE id = ?", quiz);
+            var request = delete(SUBJECTS_PATH + "/" + subject).with(user()).with(csrf());
+            if (explicit) request.param("deleteQuizzes", "false");
+            mockMvc.perform(request).andExpect(status().isNoContent());
+            assertThat(subjectCount(subject)).isZero();
+            assertThat(quizSubjectId(quiz)).isNull();
+            assertThat(responseValue(quiz)).isEqualTo("A");
+            assertThat(explanationRequestsJson(quiz)).isEqualTo("[1]");
+            assertThat(quizJsonTitle(quiz)).isEqualTo("Java 기본");
+            assertThat(quizCount(foreign)).isOne();
+        }
+        Long subject = insertSubject(userPrincipal.id(), "Invalid deletion");
+        mockMvc.perform(delete(SUBJECTS_PATH + "/" + subject).param("deleteQuizzes", "invalid").with(user()).with(csrf()))
+                .andExpect(status().isBadRequest());
+        assertThat(subjectCount(subject)).isOne();
+    }
+
+    // 연결 해제와 과목 삭제의 단일 Transaction 롤백 검증
+    @Test
+    void subjectDeletionWithPreservationRollsBackTogether() {
+        Long subject = insertSubject(userPrincipal.id(), "Preserve rollback");
+        Long quiz = insertQuiz(userPrincipal.id(), "Rollback", VALID_QUIZ_JSON, "{\"1\":\"A\"}", OffsetDateTime.now(), subject);
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            quizSubjectService.delete(subject, false, userPrincipal);
+            entityManager.flush();
+            assertThat(subjectCount(subject)).isZero();
+            assertThat(quizSubjectId(quiz)).isNull();
+            status.setRollbackOnly();
+        });
+        assertThat(subjectCount(subject)).isOne();
+        assertThat(quizSubjectId(quiz)).isEqualTo(subject);
+        assertThat(responseValue(quiz)).isEqualTo("A");
+    }
+
+    // 과목 PATCH 응답과 PostgreSQL 및 목록 조회의 시각 정밀도 비교
+    @Test
+    void subjectPatchTimeMatchesDatabaseAndList() throws Exception {
+        Long subject = insertSubject(userPrincipal.id(), "Time");
+        for (String body : List.of("{\"name\":\"Time changed\"}", "{\"hidden\":true}")) {
+            MvcResult result = mockMvc.perform(patch(SUBJECTS_PATH + "/" + subject).with(user()).with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk()).andReturn();
+            var patched = OffsetDateTime.parse(objectMapper.readTree(result.getResponse().getContentAsString()).get("updatedAt").stringValue()).toInstant();
+            var stored = jdbcTemplate.queryForObject("SELECT updated_at FROM tool_quiz_subjects WHERE id = ?", OffsetDateTime.class, subject).toInstant();
+            MvcResult listed = mockMvc.perform(get(SUBJECTS_PATH).with(user())).andExpect(status().isOk()).andReturn();
+            var item = objectMapper.readTree(listed.getResponse().getContentAsString()).get("items");
+            boolean found = false;
+            for (var row : item) if (row.get("id").longValue() == subject) {
+                assertThat(OffsetDateTime.parse(row.get("updatedAt").stringValue()).toInstant()).isEqualTo(stored);
+                found = true;
+            }
+            assertThat(found).isTrue();
+            assertThat(patched).isEqualTo(stored);
+        }
     }
 
     private ResultActions createQuiz(String body, RequestPostProcessor principal, boolean withCsrf)

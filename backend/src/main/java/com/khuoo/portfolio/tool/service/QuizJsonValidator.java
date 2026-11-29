@@ -186,7 +186,8 @@ public class QuizJsonValidator {
             boolean svg = language != null && "svg".equals(language.stringValue());
             JsonNode choiceIndex = block.get("choiceIndex");
             if (choiceIndex != null && (!svg || !("single".equals(type) || "multiple".equals(type))
-                    || !choiceIndex.isIntegralNumber() || !choiceIndex.canConvertToInt()
+                    || !choiceIndex.isNumber() || !choiceIndex.canConvertToInt()
+                    || choiceIndex.decimalValue().stripTrailingZeros().scale() > 0
                     || choiceIndex.intValue() < 0 || choiceIndex.intValue() >= choices.size())) {
                 throw invalid(field + "[" + index + "].choiceIndex", "유효한 SVG 선지 위치 필요");
             }

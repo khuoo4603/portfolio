@@ -11,17 +11,35 @@ import {
   type QuizExam,
 } from "./quiz-model";
 import { QUIZ_PROMPT } from "./quiz-prompt";
-import { validateQuizSvg } from "./quiz-svg";
+import { getQuizSvgSize, validateQuizSvg } from "./quiz-svg";
 
 describe("기존 QuizPage 데이터 계약", () => {
+  it("SVG viewBox와 명시 크기를 최대 크기 안에서 비율에 맞게 계산", () => {
+    const svg = (attrs: string) => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}></svg>`;
+    expect(getQuizSvgSize(svg('viewBox="0 0 320 180"'), false)).toEqual({ width: 320, height: 180 });
+    expect(getQuizSvgSize(svg('viewBox="0 0 1200 600"'), false)).toEqual({ width: 560, height: 280 });
+    expect(getQuizSvgSize(svg('viewBox="0 0 400 1000"'), true)).toEqual({ width: 72, height: 180 });
+    expect(getQuizSvgSize(svg('width="200" height="100" viewBox="0 0 1200 600"'), false)).toEqual({ width: 200, height: 100 });
+    expect(getQuizSvgSize(svg('width="160" viewBox="0 0 320 180"'), true)).toEqual({ width: 160, height: 90 });
+  });
   it("SVG 원문과 선지 연결을 복원하고 위험 XML 및 잘못된 위치를 차단", () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><marker id="arrow" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><linearGradient id="shade"><stop offset="0" stop-color="#fff"/></linearGradient></defs><path d="M1 1 L50 50" marker-end="url(#arrow)" stroke="url(#shade)"/><text x="2" y="20">A &amp; B</text></svg>';
     expect(validateQuizSvg(svg)).toBe(true);
+    expect(validateQuizSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 320 135\"><rect width=\"320\" height=\"135\" fill=\"#ffffff\"/><defs><linearGradient id=\"bar\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\"><stop offset=\"0%\" stop-color=\"#60a5fa\"/><stop offset=\"100%\" stop-color=\"#1d4ed8\"/></linearGradient><clipPath id=\"barclip\"><rect x=\"30\" y=\"50\" width=\"260\" height=\"32\" rx=\"8\"/></clipPath></defs><rect x=\"30\" y=\"50\" width=\"260\" height=\"32\" rx=\"8\" fill=\"#e2e8f0\"/><rect x=\"30\" y=\"50\" width=\"195\" height=\"32\" fill=\"url(#bar)\" clip-path=\"url(#barclip)\"/><text x=\"160\" y=\"35\" font-size=\"15\" text-anchor=\"middle\" fill=\"#18263a\">\uc9c4\ud589\ub960</text><text x=\"160\" y=\"110\" font-size=\"15\" text-anchor=\"middle\" fill=\"#18263a\">\uc644\ub8cc 3 / \uc804\uccb4 4</text></svg>")).toBe(true);
+    const colorSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="gradient2e8"><stop offset="0" stop-color="#e2e8f0"/></linearGradient><marker id="arrow3e9" markerWidth="4" markerHeight="4"><path d="M0 0 L4 2 L0 4 Z"/></marker><clipPath id="clip2e8"><rect width="10" height="10"/></clipPath></defs><rect width="10" height="10" fill="#e2e8f0" stroke="#2e8b57"/><rect width="10" height="10" fill="rgb(226,232,240)"/><path d="M0 0 L1e2 1" fill="none" stroke="url(#gradient2e8)" marker-end="url(#arrow3e9)" clip-path="url(#clip2e8)"/></svg>';
+    expect(validateQuizSvg(colorSvg)).toBe(true);
+    expect(validateQuizSvg(colorSvg.replace('L1e2 1', 'L2e8 1'))).toBe(false);
+    expect(validateQuizSvg(colorSvg.replace('width="10"', 'width="1000001"'))).toBe(false);
+    expect(validateQuizSvg(colorSvg.replace('rgb(226,232,240)', 'rgb(999,232,240)'))).toBe(false);
     const raw = JSON.stringify({ questions: [{ id: 1, type: "single", question: "Q", choices: ["A", "B"], codeBlocks: [
       { language: "svg", code: svg }, { language: "svg", choiceIndex: 0, code: svg }, "const a = \"1~10\";\n",
     ] }] });
     const exam = parseExamJson(raw);
     expect(normalizeCodeBlocks(exam.questions[0])[1].choiceIndex).toBe(0);
+    for (const integral of ["1.0", "1e0"]) {
+      const decimal = raw.replace('"choiceIndex":0', `"choiceIndex":${integral}`);
+      expect(normalizeCodeBlocks(parseExamJson(decimal).questions[0])[1].choiceIndex).toBe(1);
+    }
     const answer = buildAnswerText(exam, { 0: ["1"] }, [1]);
     expect(answer).toContain(`선지 1 SVG: \n${svg}`);
     expect(answer).toContain("[자세한 설명 필요]");
@@ -39,6 +57,12 @@ describe("기존 QuizPage 데이터 계약", () => {
       svg.replace("url(#shade)", "url(https://example.com/x)"),
       svg.replace("url(#shade)", "url/**/(#shade)"),
       svg.replace("url(#shade)", "url(#missing)"),
+      svg.replace('markerWidth="4"', 'markerWidth="-4"'),
+      svg.replace('<path d="M1', '<path transform="invalid(2)" d="M1'),
+      svg.replace('<path d="M1 1 L50 50"', '<path transform="translate(1,2,3)" d="M1 1 L50 50"'),
+      svg.replace('d="M1 1 L50 50"', 'd="M"'),
+      svg.replace("<defs>", '<polygon points="0,0 1"/><defs>'),
+      svg.replace("<defs>", `<g fill="${" ".repeat(8200)}red"/><defs>`),
       svg.replace("<defs>", '<defs><marker id="loop" marker-end="url(#loop)"/>'),
       '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>',
       svg.replace("</svg>", ""),

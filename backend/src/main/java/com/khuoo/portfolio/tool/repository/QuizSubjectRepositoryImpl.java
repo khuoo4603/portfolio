@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 // JPA 기반 Quiz 과목 단건 저장과 소유자 범위 변경 구현
@@ -72,6 +73,23 @@ public class QuizSubjectRepositoryImpl implements QuizSubjectRepository {
                 .setParameter("accountId", accountId)
                 .setLockMode(LockModeType.PESSIMISTIC_WRITE)
                 .getResultList();
+    }
+
+    // 동일 계정 소속 Quiz의 연결 해제
+    @Override
+    @Transactional
+    public void clearQuizSubject(Long subjectId, Long accountId, OffsetDateTime changedAt) {
+        entityManager.createQuery("""
+                UPDATE ToolQuiz quiz SET quiz.subjectId = NULL, quiz.updatedAt = :changedAt
+                WHERE quiz.subjectId = :subjectId AND quiz.accountId = :accountId
+                """).setParameter("subjectId", subjectId).setParameter("accountId", accountId)
+                .setParameter("changedAt", changedAt).executeUpdate();
+    }
+
+    // PostgreSQL 저장 정밀도 반영
+    @Override
+    public void refresh(ToolQuizSubject subject) {
+        entityManager.refresh(subject);
     }
 
     // 과목 삭제

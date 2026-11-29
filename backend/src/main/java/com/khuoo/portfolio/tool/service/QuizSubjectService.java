@@ -72,14 +72,20 @@ public class QuizSubjectService {
             subject.changeVisibility(request.hidden().booleanValue(), now());
         }
         quizSubjectRepository.flush();
+        quizSubjectRepository.refresh(subject);
         return QuizSubjectResponse.from(subject);
     }
 
-    // QUIZ 활성 상태 확인 후 소속 Quiz 보존 과목 삭제
+    // QUIZ 활성과 소유권 확인 후 소속 Quiz 선택 처리 및 과목 삭제
     @Transactional
-    public void delete(Long subjectId, AccountPrincipal currentAccount) {
+    public void delete(Long subjectId, boolean deleteQuizzes, AccountPrincipal currentAccount) {
         toolService.requireEnabled(PortfolioConstants.ToolKey.QUIZ);
         ToolQuizSubject subject = requireOwned(subjectId, currentAccount.id());
+        if (!deleteQuizzes) {
+            // FK 연쇄 삭제 이전 연결 해제 SQL의 선행 반영
+            quizSubjectRepository.clearQuizSubject(subjectId, currentAccount.id(), now());
+            quizSubjectRepository.flush();
+        }
         quizSubjectRepository.delete(subject);
     }
 
