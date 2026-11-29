@@ -2,11 +2,12 @@ package com.khuoo.portfolio.tool.repository;
 
 import com.khuoo.portfolio.tool.domain.ToolQuizSubject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 
 // JPA 기반 Quiz 과목 단건 저장과 소유자 범위 변경 구현
@@ -60,21 +61,17 @@ public class QuizSubjectRepositoryImpl implements QuizSubjectRepository {
         return subject;
     }
 
-    // 과목 소속 Quiz 연결 해제와 수정 시각 갱신
+    // 계정 과목의 일관된 잠금 순서 유지
     @Override
     @Transactional
-    public void clearQuizSubject(Long subjectId, Long accountId, OffsetDateTime changedAt) {
-        entityManager.createQuery("""
-                        UPDATE ToolQuiz quiz
-                        SET quiz.subjectId = NULL,
-                            quiz.updatedAt = :changedAt
-                        WHERE quiz.subjectId = :subjectId
-                          AND quiz.accountId = :accountId
-                        """)
-                .setParameter("subjectId", subjectId)
+    public List<ToolQuizSubject> lockSubjects(Long accountId) {
+        return entityManager.createQuery("""
+                        SELECT subject FROM ToolQuizSubject subject
+                        WHERE subject.accountId = :accountId ORDER BY subject.id
+                        """, ToolQuizSubject.class)
                 .setParameter("accountId", accountId)
-                .setParameter("changedAt", changedAt)
-                .executeUpdate();
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getResultList();
     }
 
     // 과목 삭제

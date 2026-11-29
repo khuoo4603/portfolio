@@ -4,6 +4,7 @@ import com.khuoo.portfolio.authentication.security.AccountPrincipal;
 import com.khuoo.portfolio.tool.dto.QuizSubjectListResponse;
 import com.khuoo.portfolio.tool.dto.QuizSubjectRequest;
 import com.khuoo.portfolio.tool.dto.QuizSubjectResponse;
+import com.khuoo.portfolio.tool.dto.QuizSubjectUpdateRequest;
 import com.khuoo.portfolio.tool.service.QuizSubjectService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -58,8 +59,8 @@ public class QuizSubjectController {
         return ResponseEntity.status(HttpStatus.CREATED).body(quizSubjectService.create(request, currentAccount));
     }
 
-    // 현재 사용자 소유 과목명 변경
-    @Operation(summary = "Quiz 과목명 변경")
+    // 현재 사용자 소유 과목명과 표시 상태 변경
+    @Operation(summary = "Quiz 과목 변경")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Quiz 과목명 변경 성공"),
             @ApiResponse(responseCode = "400", description = "과목명 검증 실패"),
@@ -71,13 +72,13 @@ public class QuizSubjectController {
     @PatchMapping("/{subjectId}")
     public QuizSubjectResponse update(
             @PathVariable Long subjectId,
-            @RequestBody QuizSubjectRequest request,
+            @RequestBody QuizSubjectUpdateRequest request,
             @AuthenticationPrincipal AccountPrincipal currentAccount
     ) {
         return quizSubjectService.update(subjectId, request, currentAccount);
     }
 
-    // 현재 사용자 소유 과목 삭제와 Quiz 연결 해제
+    // 현재 사용자 소유 과목과 소속 Quiz 연쇄 삭제
     @Operation(summary = "Quiz 과목 삭제")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Quiz 과목 삭제 성공"),

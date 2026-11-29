@@ -20,6 +20,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.endsWith;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -507,7 +508,7 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
         assertThat(quizCount(secondId)).isOne();
     }
 
-    // 세션 소유 과목 CRUD와 이름 정규화, Quiz 보존 검증
+    // 세션 소유 과목 CRUD와 계정 분리 및 연쇄 삭제 검증
     @Test
     void quizSubjectsSupportOwnerScopedCrudAndPreserveQuizzesOnDelete() throws Exception {
         MvcResult created = mockMvc.perform(post(SUBJECTS_PATH).with(user()).with(csrf())
@@ -553,24 +554,24 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
 
         Long quizId = insertQuiz(userPrincipal.id(), "Subject Quiz", VALID_QUIZ_JSON, "{\"1\":\"A\"}",
                 OffsetDateTime.now(), subjectId);
-        OffsetDateTime quizUpdatedAt = quizTime(quizId, "updated_at");
         OffsetDateTime foreignQuizUpdatedAt = OffsetDateTime.of(
                 2026, 10, 1, 12, 0, 0, 0, ZoneOffset.ofHours(9)
         );
-        Long foreignQuizId = insertQuiz(
+        assertThatThrownBy(() -> insertQuiz(
                 adminPrincipal.id(), "Foreign Subject Quiz", VALID_QUIZ_JSON, "{\"1\":\"B\"}",
                 foreignQuizUpdatedAt, subjectId
-        );
+        )).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        Long foreignQuizId = insertQuiz(adminPrincipal.id(), "Foreign Quiz", VALID_QUIZ_JSON,
+                "{\"1\":\"B\"}", foreignQuizUpdatedAt);
+        Long unassignedId = insertQuiz(userPrincipal.id(), "Unassigned", VALID_QUIZ_JSON, null, OffsetDateTime.now());
         mockMvc.perform(delete(SUBJECTS_PATH + "/" + subjectId).with(admin()).with(csrf()))
                 .andExpect(status().isNotFound());
         mockMvc.perform(delete(SUBJECTS_PATH + "/" + subjectId).with(user()).with(csrf()))
                 .andExpect(status().isNoContent());
         assertThat(subjectCount(subjectId)).isZero();
-        assertThat(quizCount(quizId)).isOne();
-        assertThat(quizSubjectId(quizId)).isNull();
-        assertThat(quizTime(quizId, "updated_at").toInstant()).isAfterOrEqualTo(quizUpdatedAt.toInstant());
-        assertThat(quizJsonTitle(quizId)).isEqualTo("Java 기본");
-        assertThat(responseValue(quizId)).isEqualTo("A");
+        assertThat(quizCount(quizId)).isZero();
+        assertThat(quizCount(unassignedId)).isOne();
+        assertThat(quizCount(foreignQuizId)).isOne();
         assertThat(quizSubjectId(foreignQuizId)).isNull();
         assertThat(quizTime(foreignQuizId, "updated_at").toInstant())
                 .isEqualTo(foreignQuizUpdatedAt.toInstant());
@@ -626,6 +627,90 @@ class QuizIntegrationTests extends SiteIntegrationTestSupport {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(createBody("Rejected", VALID_QUIZ_JSON, null, String.valueOf(otherSubjectId))))
                 .andExpect(status().isNotFound());
+    }
+
+    // 숨김 과목의 기존 풀이 보존과 신규 등록 제한 검증
+    @Test
+    void hiddenSubjectPreservesExistingQuizAndRejectsNewQuiz() throws Exception {
+        Long subjectId = insertSubject(userPrincipal.id(), "숨김 과목");
+        Long quizId = insertQuiz(userPrincipal.id(), "기존 Quiz", VALID_QUIZ_JSON, "{\"1\":\"A\"}",
+                OffsetDateTime.now(), subjectId);
+        mockMvc.perform(patch(SUBJECTS_PATH + "/" + subjectId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"hidden\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hidden").value(true));
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + quizId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subjectId\":" + subjectId + ",\"title\":\"저장\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.responseJson.1").value("A"));
+        createQuiz(createBody("신규", VALID_QUIZ_JSON, null, String.valueOf(subjectId)), user(), true)
+                .andExpect(status().isConflict());
+        Long otherQuiz = insertQuiz(userPrincipal.id(), "Other", VALID_QUIZ_JSON, null, OffsetDateTime.now());
+        mockMvc.perform(patch(QUIZZES_PATH + "/" + otherQuiz).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"subjectId\":" + subjectId + "}"))
+                .andExpect(status().isConflict());
+        assertThat(quizSubjectId(otherQuiz)).isNull();
+        for (String invalid : List.of("{}", "{\"hidden\":null}", "{\"hidden\":\"true\"}", "{\"name\":null}")) {
+            mockMvc.perform(patch(SUBJECTS_PATH + "/" + subjectId).with(user()).with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON).content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(patch(SUBJECTS_PATH + "/" + subjectId).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"hidden\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.hidden").value(false));
+        createQuiz(createBody("restored", VALID_QUIZ_JSON, null, String.valueOf(subjectId)), user(), true)
+                .andExpect(status().isCreated());
+    }
+
+    // 과목 삭제와 Quiz 이동 경합의 원자성 검증
+    @Test
+    void concurrentDeleteAndMoveKeepsDatabaseConsistent() throws Exception {
+        Long source = insertSubject(userPrincipal.id(), "Source");
+        Long target = insertSubject(userPrincipal.id(), "Target");
+        Long quiz = insertQuiz(userPrincipal.id(), "Moving", VALID_QUIZ_JSON, null, OffsetDateTime.now(), source);
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<MvcResult> deleted = executor.submit(() -> {
+                start.await();
+                return mockMvc.perform(delete(SUBJECTS_PATH + "/" + source).with(user()).with(csrf())).andReturn();
+            });
+            Future<MvcResult> moved = executor.submit(() -> {
+                start.await();
+                return mockMvc.perform(patch(QUIZZES_PATH + "/" + quiz).with(user()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"subjectId\":" + target + "}"))
+                        .andReturn();
+            });
+            assertThat(deleted.get(20, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(204);
+            int moveStatus = moved.get(20, TimeUnit.SECONDS).getResponse().getStatus();
+            assertThat(moveStatus).isIn(200, 404);
+            assertThat(subjectCount(source)).isZero();
+            if (moveStatus == 200) {
+                assertThat(quizSubjectId(quiz)).isEqualTo(target);
+            } else {
+                assertThat(quizCount(quiz)).isZero();
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    // 연쇄 삭제 Transaction 중단 시 과목과 Quiz 복원 검증
+    @Test
+    void subjectCascadeRollsBackTogether() throws Exception {
+        Long subject = insertSubject(userPrincipal.id(), "Rollback");
+        Long quiz = insertQuiz(userPrincipal.id(), "Rollback Quiz", VALID_QUIZ_JSON, null, OffsetDateTime.now(), subject);
+        try (var connection = jdbcTemplate.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            try (var statement = connection.prepareStatement("DELETE FROM tool_quiz_subjects WHERE id = ?")) {
+                statement.setLong(1, subject);
+                assertThat(statement.executeUpdate()).isOne();
+            }
+            connection.rollback();
+        }
+        assertThat(subjectCount(subject)).isOne();
+        assertThat(quizSubjectId(quiz)).isEqualTo(subject);
     }
 
     private ResultActions createQuiz(String body, RequestPostProcessor principal, boolean withCsrf)
